@@ -146,7 +146,14 @@ NOTIFY_MIN_SEVERITY = os.getenv("NOTIFY_MIN_SEVERITY", "critical")
 # Le même TELEGRAM_BOT_TOKEN sert au bot : chaque visiteur relie sa liste de
 # wallets suivis à sa propre conversation, sans compte. Sans token, le bot est
 # simplement absent de l'interface.
-PUBLIC_URL = os.getenv("PUBLIC_URL", "https://hyperliquid-dashboard-mocha.vercel.app").rstrip("/")
+# Sur Vercel, le domaine de production du projet est fourni automatiquement
+# (VERCEL_PROJECT_PRODUCTION_URL) : un changement de compte ou de projet ne
+# laisse pas le bot pointer vers l'ancienne adresse.
+_VERCEL_PROD_HOST = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "")
+PUBLIC_URL = (
+    os.getenv("PUBLIC_URL")
+    or (f"https://{_VERCEL_PROD_HOST}" if _VERCEL_PROD_HOST else "http://localhost:5173")
+).rstrip("/")
 # Wallets lus par cycle (une requête userFillsByTime, poids ~20, chacun) : au-delà,
 # la lecture tourne et chaque wallet est vu moins souvent qu'une fois par minute.
 TG_MAX_WALLETS_PER_CYCLE = int(os.getenv("TG_MAX_WALLETS_PER_CYCLE", "25"))
