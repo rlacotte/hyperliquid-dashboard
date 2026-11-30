@@ -39,6 +39,10 @@ API = "https://api.telegram.org"
 # notifications : on ne traite que les fills plus vieux que ce délai, les plus
 # récents attendent le cycle suivant (une minute plus tard).
 SETTLE_MS = 10_000
+# Au-delà, un mouvement n'est plus une nouvelle : après une coupure de la
+# collecte (constaté : 8 jours sans cycle), la reprise rattrapait d'un coup des
+# jours de mouvements. Le curseur avance quand même sur ces fills.
+STALE_MS = 30 * 60_000
 # Au-delà, un message devient illisible sur téléphone : on résume le reste.
 MAX_ITEMS_PER_MESSAGE = 10
 _GC_KEY = "tg_gc"
@@ -272,7 +276,8 @@ async def watch_wallets(hl_client, c_factory, now_ms: int) -> dict | None:
         settled = [f for f in res if int(f.get("time", 0)) <= cutoff]
         cursor = max((int(f["time"]) for f in settled), default=row["cursor_ms"])
         cursors.append((row["address"], cursor, now_ms))
-        actions.extend(group_actions(row["address"], settled))
+        fresh = [f for f in settled if int(f.get("time", 0)) >= now_ms - STALE_MS]
+        actions.extend(group_actions(row["address"], fresh))
 
     sent = 0
     if actions:

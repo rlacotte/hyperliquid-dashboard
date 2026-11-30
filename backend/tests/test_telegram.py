@@ -124,6 +124,15 @@ def test_seuls_les_fills_poses_sont_traites_et_le_curseur_avance_jusqu_a_eux(cyc
     assert cycle_db["cursors"] == [(A, settled, NOW)]
 
 
+def test_apres_une_coupure_les_mouvements_perimes_ne_sont_pas_envoyes(cycle_db):
+    """Reprise après 8 jours sans collecte : le curseur rattrape, rien n'est notifié de périmé."""
+    old = NOW - 8 * 86400_000
+    hl = FakeHl({A: [fill(old, sz="1000"), fill(NOW - tg.STALE_MS - 60_000, coin="ETH", sz="1000")], B: []})
+    report = asyncio.run(tg.watch_wallets(hl, fake_client, NOW))
+    assert report["actions"] == 0 and cycle_db["sent"] == {}
+    assert cycle_db["cursors"][0] == (A, NOW - tg.STALE_MS - 60_000, NOW)
+
+
 def test_sans_fill_le_curseur_reste_en_place(cycle_db):
     hl = FakeHl({A: [], B: []})
     report = asyncio.run(tg.watch_wallets(hl, fake_client, NOW))
