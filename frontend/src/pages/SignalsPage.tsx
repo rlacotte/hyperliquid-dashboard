@@ -47,8 +47,8 @@ export function SignalsPage() {
             l'alerte — celui auquel on aurait pu agir en la recevant.
           </li>
           <li>
-            <span className="text-gray-300">Relatif au BTC</span> : un jour où tout baisse, tous les signaux baissiers paraissent excellents. Le verdict compare
-            donc le coin au BTC sur la même fenêtre.
+            <span className="text-gray-300">Relatif au BTC</span> : un jour où tout baisse, tous les signaux baissiers paraissent excellents. La colonne
+            « vs réf. » retire donc le mouvement du BTC sur la même fenêtre.
           </li>
           <li>
             <span className="text-gray-300">Témoin (4 h et 24 h)</span> : chaque alerte est comparée à la moyenne des autres marchés au même moment —
@@ -128,19 +128,19 @@ function GroupRow({ g, h }: { g: TrackGroup; h: HorizonKey }) {
           {g.alerts} alertes · {g.coins} {g.segment === "hip3" ? "marchés" : "coins"}
         </div>
       </td>
-      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-300">{s.n || "—"}</td>
-      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_up)}</td>
-      <td className={`hidden sm:table-cell px-3 py-2 text-right tabular-nums ${s.mean === undefined ? "text-gray-600" : colorPct(s.mean)}`}>{pct(s.mean)}</td>
-      <td className={`hidden sm:table-cell px-3 py-2 text-right tabular-nums ${s.median === undefined ? "text-gray-600" : colorPct(s.median)}`}>{pct(s.median)}</td>
-      <td className={`px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc_clusters == null ? "text-gray-600" : colorPct(s.mean_vs_btc_clusters)}`}>
+      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{s.n || "—"}</td>
+      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_up)}</td>
+      <td className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums ${s.mean === undefined ? "text-gray-600" : colorPct(s.mean)}`}>{pct(s.mean)}</td>
+      <td className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums ${s.median === undefined ? "text-gray-600" : colorPct(s.median)}`}>{pct(s.median)}</td>
+      <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc_clusters == null ? "text-gray-600" : colorPct(s.mean_vs_btc_clusters)}`}>
         {pct(s.mean_vs_btc_clusters)}
       </td>
-      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_beat_btc_clusters)}</td>
-      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-400">{s.n_clusters ?? "—"}
+      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_beat_btc_clusters)}</td>
+      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-400">{s.n_clusters ?? "—"}
         {s.n_days !== undefined && <span className="text-[11px] text-gray-600"> / {s.n_days} j</span>}
       </td>
       <td
-        className={`hidden sm:table-cell px-3 py-2 text-right font-semibold tabular-nums ${s.diff === undefined ? "text-gray-600" : colorPct(s.diff)}`}
+        className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${s.diff === undefined ? "text-gray-600" : colorPct(s.diff)}`}
         title={s.diff_ci ? `Intervalle à 95 % : ${pct(s.diff_ci[0])} à ${pct(s.diff_ci[1])} · médiane ${pct(s.diff_median)} · ${s.matched_n} épisodes` : undefined}
       >
         {pct(s.diff)}
