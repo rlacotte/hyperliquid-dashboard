@@ -807,6 +807,27 @@ def alert_outcomes_rows(lookback_days: int) -> list[dict]:
         ).fetchall()
 
 
+OUTCOME_EXPORT_COLUMNS = (
+    "alert_id", "coin", "ts", "criterion", "severity", "sign", "magnitude", "resolution_min",
+    "ret_1h", "ret_4h", "ret_24h", "btc_1h", "btc_4h", "btc_24h",
+)
+
+
+def alert_outcomes_export(after_id: int, limit: int) -> list[list]:
+    """Résultats bruts, alerte par alerte, dans l'ordre des identifiants
+    (lecture seule, paginé). `magnitude` : variation ou funding ayant déclenché."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT o.alert_id, o.coin, o.ts, o.criterion, o.severity, o.sign, "
+            "COALESCE(a.details->>'delta_pct', a.details->>'funding')::float AS magnitude, o.resolution_min, "
+            "o.ret_1h, o.ret_4h, o.ret_24h, o.btc_1h, o.btc_4h, o.btc_24h "
+            "FROM alert_outcomes o LEFT JOIN alerts a ON a.id = o.alert_id "
+            "WHERE o.alert_id > %s ORDER BY o.alert_id LIMIT %s",
+            (after_id, limit),
+        ).fetchall()
+    return [[round(v, 6) if isinstance(v, float) else v for v in (r[c] for c in OUTCOME_EXPORT_COLUMNS)] for r in rows]
+
+
 def insert_baseline_days(rows: list[tuple[str, int, float]]) -> None:
     """rows : (coin, jour epoch, rendement 24 h − BTC). Idempotent."""
     if not rows:
