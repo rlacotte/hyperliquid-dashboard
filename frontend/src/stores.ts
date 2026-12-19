@@ -77,6 +77,28 @@ export const notifySettingsStore = createStore<NotifySettings>(loadNotifySetting
 });
 export const useNotifySettings = () => useStore(notifySettingsStore);
 
+// --- Alertes masquées ------------------------------------------------------------------
+const QUIET_KEY = "hl-dashboard:show-quiet-alerts";
+
+/** Afficher aussi les alertes d'open interest et de volume (cf. QUIET_CRITERIA). */
+export const showQuietStore = createStore<boolean>(
+  (() => {
+    try {
+      return localStorage.getItem(QUIET_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })(),
+  (v) => {
+    try {
+      localStorage.setItem(QUIET_KEY, v ? "1" : "0");
+    } catch {
+      /* stockage indisponible : réglage gardé pour la session */
+    }
+  }
+);
+export const useShowQuiet = () => useStore(showQuietStore);
+
 // --- Abonnement Telegram ---------------------------------------------------------------
 /**
  * Le code d'abonnement est la seule « identité » de ce navigateur auprès du

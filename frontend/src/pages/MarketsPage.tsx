@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { hl, type Market } from "../hl/client";
 import { useHlPoll, useLiveMidsAll } from "../hl/hooks";
@@ -7,6 +7,8 @@ import { MarketsTable } from "../components/MarketsTable";
 import { AlertsPanel } from "../components/AlertsPanel";
 import { AssetDetail } from "../components/AssetDetail";
 import type { ConfluenceScore } from "../types";
+import { QUIET_CRITERIA } from "../signals";
+import { showQuietStore, useShowQuiet } from "../stores";
 
 export function MarketsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -28,7 +30,17 @@ export function MarketsPage() {
 
   // Signaux calculés côté serveur (historique nécessaire)
   const confluence = usePolling(() => api.confluence(0), 15_000);
-  const alerts = usePolling(() => api.alerts(100, true), 15_000);
+  // Open interest et volume : écartés par défaut, côté serveur, pour qu'ils ne
+  // prennent pas la place des autres dans les 100 alertes reçues.
+  const showQuiet = useShowQuiet();
+  const hidden = useMemo(() => (showQuiet ? [] : QUIET_CRITERIA), [showQuiet]);
+  const alerts = usePolling(() => api.alerts(100, true, hidden), 15_000);
+  const refreshAlerts = alerts.refresh;
+  const firstRender = useRef(true);
+  useEffect(() => {
+    if (firstRender.current) firstRender.current = false;
+    else refreshAlerts();
+  }, [hidden, refreshAlerts]);
   // Bilan historique par type d'alerte, affiché sous chaque alerte.
   const track = usePolling(() => api.trackRecord(), 300_000);
 
@@ -55,12 +67,12 @@ export function MarketsPage() {
   );
   const handleAckAll = useCallback(async () => {
     try {
-      await api.ackAll();
+      await api.ackAll(hidden);
       alerts.refresh();
     } catch (e) {
       console.error(e);
     }
-  }, [alerts]);
+  }, [alerts, hidden]);
 
   return (
     <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 md:p-4 lg:flex-row lg:gap-4">
@@ -105,6 +117,8 @@ export function MarketsPage() {
           onAckAll={handleAckAll}
           onSelectCoin={(coin) => setSelectedId(coin)}
           track={track.data}
+          showQuiet={showQuiet}
+          onToggleQuiet={() => showQuietStore.set(!showQuiet)}
         />
       </aside>
 

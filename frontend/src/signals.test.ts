@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertSign, binomialZ, findGroup, MIN_CLUSTERS, segmentOf, signalLabel, twoProportionZ, verdict, type TrackRecord } from "./signals";
+import { alertSign, findGroup, MIN_CLUSTERS, MIN_DAYS, QUIET_CRITERIA, segmentOf, signalLabel, verdict, type HorizonStats, type TrackRecord } from "./signals";
 
 describe("sens d'une alerte (miroir du backend)", () => {
   it("prix et OI : signe de la variation", () => {
@@ -20,74 +20,65 @@ describe("sens d'une alerte (miroir du backend)", () => {
   });
 });
 
+/** Mesure complète à 24 h ; `over` remplace ce que le test étudie. */
+const measured = (over: Partial<HorizonStats> = {}): HorizonStats => ({
+  n: 2000, n_vs_btc: 2000, n_clusters: 973, n_days: 72, mean_vs_btc_clusters: -0.0114, p_beat_btc_clusters: 0.41, excess_ci: [-0.0248, 0.0012],
+  matched_n: 973, matched_days: 72, diff: -0.0134, diff_median: -0.013, diff_ci: [-0.0229, -0.004], ...over,
+});
+const noPeers = { matched_n: undefined, matched_days: undefined, diff: undefined, diff_median: undefined, diff_ci: undefined };
+
 describe("verdict", () => {
-  const h = (over: Record<string, number | null>) => ({ n: 500, n_vs_btc: 500, p_beat_btc: 0.5, mean_vs_btc: 0, ...over });
-
-  it("le piège corrigé : beaucoup d'alertes d'un seul coin ne donnent AUCUN verdict", () => {
-    // Cas constaté : 85 alertes, 1 coin, « z = 2,9 » si on les croit indépendantes.
-    const v = verdict(h({ n_vs_btc: 85, n_clusters: 40, p_beat_btc_clusters: 0.8, mean_vs_btc_clusters: 0.05 }), 1);
-    expect(v.tone).toBe("unknown");
-    expect(v.text).toContain("non généralisable");
+  it("cas réel : après une hausse brutale, moins bien que les autres cryptos au même moment", () => {
+    const v = verdict(measured(), 175);
+    expect(v).toMatchObject({ tone: "negative", significant: true });
+    expect(v.text).toBe("Moins bien que les autres cryptos : −1.34 % par épisode (entre −2.29 % et −0.40 %)");
   });
 
-  it("trop peu d'épisodes indépendants, même avec beaucoup d'alertes", () => {
-    const v = verdict(h({ n_clusters: MIN_CLUSTERS - 1, p_beat_btc_clusters: 0.9, mean_vs_btc_clusters: 0.03 }), 10);
-    expect(v.tone).toBe("unknown");
-    expect(v.text).toContain("épisodes");
+  it("un intervalle qui contient zéro n'établit rien, quel que soit le nombre d'alertes", () => {
+    const v = verdict(measured({ n: 50_000, diff: 0.0001, diff_median: -0.003, diff_ci: [-0.0047, 0.0049] }), 178);
+    expect(v).toMatchObject({ tone: "neutral", significant: false });
+    expect(v.text).toContain("Pas d'écart établi avec les autres cryptos");
   });
 
-  it("le test porte sur les grappes, pas sur les alertes brutes", () => {
-    // 60 % sur 400 ALERTES serait significatif (z = 4) ; sur 25 grappes, non (z = 1).
-    expect(binomialZ(0.6, 25)).toBeCloseTo(1, 9);
-    const v = verdict(h({ n_vs_btc: 400, p_beat_btc: 0.6, n_clusters: 25, p_beat_btc_clusters: 0.6, mean_vs_btc_clusters: 0.01 }), 8);
-    expect(v.tone).toBe("neutral");
+  it("un écart porté par quelques cas extrêmes n'est pas retenu", () => {
+    expect(verdict(measured({ diff: 0.018, diff_median: -0.002, diff_ci: [0.001, 0.035] }), 100).significant).toBe(false);
   });
 
-  it("surperformance significative sur assez d'épisodes et de coins", () => {
-    const v = verdict(h({ n_clusters: 100, p_beat_btc_clusters: 0.65, mean_vs_btc_clusters: 0.004 }), 12);
-    expect(v.significant).toBe(true);
-    expect(v.tone).toBe("positive");
-    expect(v.text).toContain("+0.40 %");
+  it("beaucoup d'alertes d'un seul coin ne donnent aucun verdict", () => {
+    expect(verdict(measured(), 1)).toMatchObject({ tone: "unknown", significant: false });
+    expect(verdict(measured(), 1).text).toContain("non généralisable");
+  });
+
+  it("trop peu d'épisodes, ou concentrés sur trop peu de journées", () => {
+    expect(verdict(measured({ matched_n: MIN_CLUSTERS - 1 }), 10).text).toContain("épisodes");
+    // Confluence réelle : 22 épisodes mais 16 jours seulement.
+    expect(verdict(measured({ matched_n: 22, matched_days: MIN_DAYS - 4 }), 18).text).toBe("Trop peu de jours distincts (16)");
+  });
+
+  it("sans témoin (1 h), comparaison au BTC seul, et c'est dit", () => {
+    const v = verdict(measured({ ...noPeers, mean_vs_btc_clusters: -0.0034, excess_ci: [-0.0046, -0.0023] }), 173);
+    expect(v.tone).toBe("negative");
+    expect(v.text).toContain("Moins bien que le BTC");
     expect(v.text).toContain("sans témoin");
   });
 
-  it("sous-performance significative", () => {
-    const v = verdict(h({ n_clusters: 100, p_beat_btc_clusters: 0.35, mean_vs_btc_clusters: -0.006 }), 12);
-    expect(v.tone).toBe("negative");
-    expect(v.text).toContain("-0.60 %");
+  it("HIP-3 : jamais de BTC", () => {
+    const up = { diff: 0.0125, diff_median: 0.004, diff_ci: [0.0052, 0.0199] as [number, number] };
+    expect(verdict(measured(up), 122, null).text).toContain("Mieux que les autres marchés HIP-3");
+    const raw = verdict(measured({ ...noPeers, mean_vs_btc_clusters: 0.003, excess_ci: [0.001, 0.005] }), 122, null);
+    expect(raw.text.startsWith("Monte : +0.30 %")).toBe(true);
+    expect(raw.text).not.toContain("BTC");
   });
 
-  it("pas de comparaison possible (alertes BTC uniquement)", () => {
-    expect(verdict({ n: 50, n_vs_btc: 0, p_beat_btc: null, mean_vs_btc: null }, 1).tone).toBe("unknown");
+  it("réponse d'un ancien format ou rien à comparer : pas de verdict inventé", () => {
+    expect(verdict({ n: 500, n_vs_btc: 500, n_clusters: 174, n_days: 60, mean_vs_btc_clusters: -0.01 }, 55).tone).toBe("unknown");
+    expect(verdict({ n: 50, n_vs_btc: 0, p_beat_btc: null, mean_vs_btc: null }, 1).text).toBe("Pas encore de mesure");
   });
 });
 
-describe("verdict contre témoin", () => {
-  const base = { n: 500, n_vs_btc: 500, p_beat_btc: 0.37, mean_vs_btc: -0.01, n_clusters: 174, p_beat_btc_clusters: 0.37, mean_vs_btc_clusters: -0.01 };
-
-  it("le cas réel : sous-performe le BTC, mais COMME D'HABITUDE pour ces coins", () => {
-    // 37 % des épisodes battent le BTC… contre 38 % des jours ordinaires.
-    const v = verdict({ ...base, baseline_n: 4000, baseline_p_beat: 0.38, baseline_mean: -0.008 }, 55);
-    expect(v.tone).toBe("neutral");
-    expect(v.text).toContain("Comme d'habitude");
-  });
-
-  it("moins bien que d'habitude quand l'écart au témoin est significatif", () => {
-    const v = verdict({ ...base, baseline_n: 4000, baseline_p_beat: 0.5 }, 55);
-    expect(v.tone).toBe("negative");
-    expect(v.text).toContain("Moins bien que d'habitude");
-    expect(v.text).toContain("37 %");
-    expect(v.text).toContain("50 %");
-  });
-
-  it("sans témoin, le verdict le dit", () => {
-    const v = verdict({ ...base }, 55);
-    expect(v.text).toContain("sans témoin");
-  });
-
-  it("test de deux proportions", () => {
-    expect(twoProportionZ(0.5, 100, 0.5, 100)).toBe(0);
-    expect(twoProportionZ(0.6, 400, 0.5, 400)).toBeGreaterThan(2);
+describe("alertes masquées par défaut", () => {
+  it("open interest et volume seulement", () => {
+    expect([...QUIET_CRITERIA].sort()).toEqual(["open_interest", "volume"]);
   });
 });
 
@@ -115,12 +106,5 @@ describe("HIP-3", () => {
     const track = { groups: [{ criterion: "volume", sign: 0, alerts: 3, coins: 3, horizons: {} }], outcomes: 3, horizons_h: [], lookback_days: 1 } as unknown as TrackRecord;
     expect(findGroup(track, "volume", 0, "crypto")?.alerts).toBe(3);
     expect(findGroup(track, "volume", 0, "hip3")).toBeUndefined();
-  });
-
-  it("sans référence, le verdict parle de hausse et non du BTC", () => {
-    const h = { n: 400, n_vs_btc: 400, p_beat_btc: 0.6, mean_vs_btc: 0.01, n_clusters: 120, p_beat_btc_clusters: 0.6, mean_vs_btc_clusters: 0.01, baseline_n: 900, baseline_p_beat: 0.45 };
-    const v = verdict(h, 10, null);
-    expect(v.text).toContain("montent");
-    expect(v.text).not.toContain("BTC");
   });
 });

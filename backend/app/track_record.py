@@ -19,12 +19,27 @@ Trois choix de rigueur :
    signaux « baissiers » paraissent excellents. Le rendement relatif au BTC
    sur la même fenêtre isole ce que le signal apporte au-delà du marché.
 
+Deux choix revus en décembre 2026, après relecture des données brutes :
+
+4. Le TÉMOIN est la moyenne des autres marchés AU MÊME MOMENT (indice horaire
+   équipondéré). L'ancien — les jours ordinaires du même coin — avait deux
+   défauts. Il s'était figé : 66 % des alertes crypto dataient d'après le
+   7 novembre, contre 9 % de ses jours. Et il était biaisé : écarter les jours
+   d'alerte, c'est écarter les jours de forte hausse (ou de chute), donc
+   fausser la moyenne du coin. Sur des cours mélangés au hasard, où aucun
+   signal ne vaut rien, il annonçait +1,1 % après une hausse ; l'indice, −0,2 %.
+
+5. L'INCERTITUDE est calculée par blocs de jours : 60 coins alertés le jour où
+   le marché se retourne font une observation, pas 60.
+
 Coût maîtrisé : une alerte n'est recalculée que lorsqu'un nouvel horizon arrive
 à maturité (au plus 3 fois), et chaque passe est bornée en nombre de coins.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import statistics
 import time
 from bisect import bisect_left
@@ -52,14 +67,36 @@ PASS_EVERY_SEC = 120
 LOOKBACK_DAYS = 200  # bougies d'1 h : ~208 jours disponibles
 MARKET = "BTC"
 
+# --- Témoin (indice horaire du marché) et incertitude ---
+HOUR_MS = 3600_000
+# À 1 h, l'indice horaire est trop grossier : il peut commencer jusqu'à 60 min
+# après l'alerte. Le verdict à 1 h se lit donc face à la seule référence.
+INDEX_HORIZONS_H = (4, 24)
+INDEX_COINS_PER_PASS = 6
+INDEX_MIN_COINS = 20
+# Une heure ne compte que si presque tous les marchés habituels y sont : les
+# plus récentes se remplissent au fil des passes.
+INDEX_MIN_SHARE = 0.7
+# Un rendement à 24 h déborde sur le lendemain et un mouvement de marché dure
+# souvent plus d'un jour.
+BLOCK_DAYS = 3
+MIN_BLOCKS = 5
+# Agréger des dizaines de milliers d'alertes à chaque visite coûterait trop de
+# CPU : le résumé est recalculé par le cycle et servi depuis kv.
+SUMMARY_EVERY_MS = 2 * 3600_000
+SUMMARY_VERSION = 2
+_SUMMARY_KEY = "track_record_summary"
+_SUMMARY_CLAIM = "track_record_summary_claim"
+_INDEX_KEY = "market_hours_cursors"
+
 
 def segment_of(coin: str) -> str:
     """crypto (DEX principal) ou hip3 (actions, indices, matières premières…).
 
     Référence de comparaison : le BTC pour les cryptos. Pour le HIP-3, aucune
     référence commune ne convient à la fois à TSLA, à l'or et à l'EUR : la
-    mesure est en rendement BRUT, et c'est le témoin (jours ordinaires des
-    mêmes marchés) qui dit si une alerte change quelque chose.
+    mesure est en rendement BRUT, et c'est le témoin (les autres marchés HIP-3
+    au même moment) qui dit si une alerte change quelque chose.
     """
     return "hip3" if ":" in coin else "crypto"
 
@@ -137,35 +174,80 @@ def outcome(candles: list[tuple[int, float]], market: list[tuple[int, float]] | 
 DAY_MS = 86400_000
 
 
-def baseline_from_candles(coin: str, candles: list[tuple[int, float]], market: list[tuple[int, float]] | None, res: dict) -> list[tuple[str, int, float]]:
-    """Rendement à 24 h relatif au BTC pour chaque jour (00:00 UTC) couvert.
+def hourly_returns(candles: list[tuple[int, float]]) -> list[tuple[int, float]]:
+    """(heure, rendement d'une ouverture à la suivante). Un trou n'est pas comblé."""
+    opens = {t // HOUR_MS: o for t, o in candles if o > 0}
+    return [(h, opens[h + 1] / o - 1) for h, o in sorted(opens.items()) if h + 1 in opens]
 
-    C'est le TÉMOIN : sur la période, ces coins battent-ils le BTC d'habitude ?
-    Sans lui, une sous-performance après alerte peut n'être que la faiblesse
-    générale des altcoins (constaté : presque tous les types d'alertes
-    « sous-performaient » le BTC, à la hausse comme à la baisse).
+
+class MarketIndex:
+    """Indice horaire équipondéré d'un segment : ce que fait « le marché » sur
+    n'importe quelle fenêtre, en temps constant.
+
+    rows : (heure, somme des rendements, nombre de marchés).
     """
-    if not candles or (market is not None and (coin == MARKET or not market)):
-        return []
-    cms = res["ms"]
-    first = (candles[0][0] // DAY_MS + 1) * DAY_MS
-    last = candles[-1][0] - DAY_MS
-    out = []
-    t = first
-    while t <= last:
-        p0, p1 = open_after(candles, t, cms), open_after(candles, t + DAY_MS, cms)
-        m0, m1 = _bench(market, t, cms), _bench(market, t + DAY_MS, cms)
-        if p0 and p1 and m0 and m1:
-            out.append((coin, t // DAY_MS, (p1 / p0 - 1) - (m1 / m0 - 1)))
-        t += DAY_MS
-    return out
+
+    def __init__(self, rows: list[tuple[int, float, int]]) -> None:
+        rows = sorted(rows)
+        self.first = rows[0][0] if rows else 0
+        by = {h: (s, n) for h, s, n in rows}
+        size = rows[-1][0] - self.first + 1 if rows else 0
+        self.log = [0.0] * (size + 1)
+        self.bad = [0] * (size + 1)
+        recent: list[int] = []
+        for i in range(size):
+            s, n = by.get(self.first + i, (0.0, 0))
+            # Effectif habituel : le maximum des 7 jours précédents.
+            usual = max(recent[-168:], default=0)
+            recent.append(n)
+            ok = n >= INDEX_MIN_COINS and n >= INDEX_MIN_SHARE * usual
+            self.log[i + 1] = self.log[i] + (math.log1p(s / n) if ok else 0.0)
+            self.bad[i + 1] = self.bad[i] + (0 if ok else 1)
+
+    def window(self, ts_ms: int, h: int) -> float | None:
+        """Rendement de l'indice sur `h` heures, à partir de la première heure
+        pleine APRÈS ts_ms : commencer avant compterait comme suite de l'alerte
+        le mouvement qui l'a déclenchée."""
+        a = -(-ts_ms // HOUR_MS) - self.first
+        b = a + h
+        if a < 0 or b >= len(self.log) or self.bad[b] != self.bad[a]:
+            return None
+        return math.expm1(self.log[b] - self.log[a])
+
+
+def _t975(df: int) -> float:
+    """Quantile à 97,5 % de Student (développement de Cornish-Fisher, à 1 % près
+    dès 4 degrés de liberté) — évite une dépendance à scipy."""
+    z = 1.959964
+    return (
+        z
+        + (z**3 + z) / (4 * df)
+        + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * df**2)
+        + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * df**3)
+    )
+
+
+def block_interval(points: list[tuple[int, float]]) -> list[float] | None:
+    """Intervalle à 95 % de la moyenne de points (jour, valeur), avec une
+    erreur-type robuste aux corrélations à l'intérieur d'un bloc de jours."""
+    blocks: dict[int, list[float]] = {}
+    for day, x in points:
+        blocks.setdefault(day // BLOCK_DAYS, []).append(x)
+    g = len(blocks)
+    if g < MIN_BLOCKS:
+        return None
+    n = len(points)
+    mean = math.fsum(x for _, x in points) / n
+    s = math.fsum((math.fsum(v) - len(v) * mean) ** 2 for v in blocks.values())
+    half = _t975(g - 1) * math.sqrt(s * g / (g - 1)) / n
+    return [round(mean - half, 6), round(mean + half, 6)]
 
 
 def resolution_for(ts: int, now_ms: int) -> dict:
     return FINE if now_ms - ts < FINE_MAX_AGE_MS else COARSE
 
 
-def aggregate(rows: list[dict], baseline: list[dict] | None = None) -> list[dict]:
+def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> list[dict]:
     """Statistiques par (critère, sens) et par horizon.
 
     Pour chaque groupe : effectif, part des hausses, rendement moyen et médian,
@@ -191,7 +273,8 @@ def aggregate(rows: list[dict], baseline: list[dict] | None = None) -> list[dict
                 horizons[f"{h}h"] = {"n": 0}
                 continue
             excess = [a - b for a, b in pairs]
-            clusters = _cluster_excess(items, h)
+            episodes = _episodes(items, h)
+            clusters = list(episodes.values())
             horizons[f"{h}h"] = {
                 "n": len(rets),
                 "p_up": round(sum(1 for x in rets if x > 0) / len(rets), 4),
@@ -201,13 +284,15 @@ def aggregate(rows: list[dict], baseline: list[dict] | None = None) -> list[dict
                 "mean_vs_btc": round(statistics.fmean(excess), 6) if excess else None,
                 "p_beat_btc": round(sum(1 for x in excess if x > 0) / len(excess), 4) if excess else None,
                 # Statistiques par grappe (coin, jour) : c'est sur elles que
-                # porte le verdict, cf. _cluster_excess.
+                # porte le verdict, cf. _episodes.
                 "n_clusters": len(clusters),
                 "mean_vs_btc_clusters": round(statistics.fmean(clusters), 6) if clusters else None,
                 "p_beat_btc_clusters": round(sum(1 for x in clusters if x > 0) / len(clusters), 4) if clusters else None,
+                "n_days": len({d for _, d in episodes}),
+                "excess_ci": block_interval([(d, x) for (_, d), x in episodes.items()]),
             }
-        if baseline:
-            horizons["24h"].update(_matched_baseline(items, baseline))
+            if index and segment in index and h in INDEX_HORIZONS_H:
+                horizons[f"{h}h"].update(_vs_peers(items, h, index[segment]))
         out.append({
             "criterion": criterion,
             "sign": sign,
@@ -222,54 +307,72 @@ def aggregate(rows: list[dict], baseline: list[dict] | None = None) -> list[dict
     return out
 
 
-def _matched_baseline(items: list[dict], baseline: list[dict]) -> dict:
-    """Témoin apparié : jours ordinaires des MÊMES coins sur la MÊME période,
-    hors jours d'alerte du groupe."""
-    coins = {r["coin"] for r in items}
-    days = [int(r["ts"]) // DAY_MS for r in items]
-    lo, hi = min(days), max(days)
-    alert_days = {(r["coin"], int(r["ts"]) // DAY_MS) for r in items}
-    sample = [
-        b["excess_24h"]
-        for b in baseline
-        if b["coin"] in coins and lo <= b["day"] <= hi and (b["coin"], b["day"]) not in alert_days
-    ]
-    if not sample:
-        return {"baseline_n": 0}
+def _vs_peers(items: list[dict], h: int, index: MarketIndex) -> dict:
+    """Écart de chaque épisode à la moyenne des marchés sur la même fenêtre."""
+    by: dict[tuple[str, int], list[float]] = {}
+    for r in items:
+        ret = r.get(f"ret_{h}h")
+        if ret is None or r["coin"] == MARKET:
+            continue
+        peers = index.window(int(r["ts"]), h)
+        if peers is not None:
+            by.setdefault((r["coin"], int(r["ts"]) // DAY_MS), []).append(ret - peers)
+    if not by:
+        return {"matched_n": 0}
+    points = [(d, statistics.fmean(v)) for (_, d), v in by.items()]
+    xs = [x for _, x in points]
     return {
-        "baseline_n": len(sample),
-        "baseline_p_beat": round(sum(1 for x in sample if x > 0) / len(sample), 4),
-        "baseline_mean": round(statistics.fmean(sample), 6),
+        "matched_n": len(points),
+        "matched_days": len({d for d, _ in points}),
+        "diff": round(statistics.fmean(xs), 6),
+        "diff_median": round(statistics.median(xs), 6),
+        "diff_ci": block_interval(points),
     }
 
 
-def _cluster_excess(items: list[dict], h: int) -> list[float]:
-    """Rendement relatif au BTC moyen par grappe (coin, jour UTC).
+def _episodes(items: list[dict], h: int) -> dict[tuple[str, int], float]:
+    """Rendement relatif à la référence, moyen par épisode (coin, jour UTC).
 
     Les alertes successives d'un même coin le même jour décrivent le même
     épisode : 85 alertes d'un seul coin ne sont pas 85 observations
-    indépendantes. Les traiter comme telles gonflait la significativité (un
-    « z = 2,9 » constaté sur un seul coin). Une grappe = une observation.
+    indépendantes (un « z = 2,9 » constaté sur un seul coin).
     """
     by: dict[tuple[str, int], list[float]] = {}
     for r in items:
         a, b = r.get(f"ret_{h}h"), r.get(f"btc_{h}h")
         if a is None or b is None or r["coin"] == MARKET:
             continue
-        by.setdefault((r["coin"], int(r["ts"]) // 86400_000), []).append(a - b)
-    return [statistics.fmean(v) for v in by.values()]
+        by.setdefault((r["coin"], int(r["ts"]) // DAY_MS), []).append(a - b)
+    return {k: statistics.fmean(v) for k, v in by.items()}
 
 
 # --- Orchestration (appelée par le cycle de collecte) ---------------------------
 async def maybe_process(client, now_ms: int | None = None) -> dict | None:
-    """Calcule les résultats d'un petit lot d'alertes, au plus toutes les 2 min."""
+    """Au plus toutes les 2 min : résultats d'un petit lot d'alertes, indice du
+    marché, et résumé quand il est dû.
+
+    L'indice avance à CHAQUE passe : l'ancien témoin n'avançait que lorsqu'aucune
+    alerte n'attendait, ce qui n'arrivait plus, et s'était figé des semaines.
+    """
     now_ms = now_ms or int(time.time() * 1000)
     if not db.try_claim(_PASS_KEY, now_ms, PASS_EVERY_SEC * 1000):
         return None
+    info = await _process_outcomes(client, now_ms)
+    try:
+        info.update(await refresh_index(client, now_ms))
+        if db.try_claim(_SUMMARY_CLAIM, now_ms, SUMMARY_EVERY_MS):
+            store_summary(now_ms)
+            info["summary"] = True
+    except Exception:
+        # Les résultats du lot sont déjà enregistrés : le reste attendra.
+        logger.exception("Track record : indice ou résumé en échec")
+    return info
 
+
+async def _process_outcomes(client, now_ms: int) -> dict:
     pending = db.pending_alert_outcomes(now_ms, [h * 3600_000 + COARSE["ms"] for h in HORIZONS_H], LOOKBACK_DAYS)
     if not pending:
-        return await _backfill_baseline(client, now_ms)
+        return {"processed": 0}
 
     by_coin: dict[str, list[dict]] = {}
     for p in pending:
@@ -297,7 +400,6 @@ async def maybe_process(client, now_ms: int | None = None) -> dict | None:
     market = {iv: await _candles(client, MARKET, iv, *ranges[iv]) for iv in crypto_intervals}
 
     results = []
-    baseline: list[tuple[str, int, float]] = []
     for (coin, interval), items in groups.items():
         res = res_by_interval[interval]
         lo, hi = ranges[interval]
@@ -305,33 +407,50 @@ async def maybe_process(client, now_ms: int | None = None) -> dict | None:
         candles = market[interval] if coin == MARKET else await _candles(client, coin, interval, lo, hi)
         for p in items:
             results.append({**p, **outcome(candles, bench, p["ts"], res)})
-        baseline.extend(baseline_from_candles(coin, candles, bench, res))
 
     db.upsert_alert_outcomes(results, now_ms)
-    db.insert_baseline_days(baseline)
     logger.info("Track record : %d alertes sur %s", len(results), ",".join(coins))
     return {"processed": len(results), "coins": coins, "pending": len(pending)}
 
 
-async def _backfill_baseline(client, now_ms: int) -> dict:
-    """Une fois les alertes à jour : calcule le témoin des coins mesurés avant
-    son introduction. Bougies d'1 h (assez pour des fenêtres de 24 h, et
-    disponibles sur toute la plage)."""
-    todo = [c for c in db.coins_missing_baseline(COINS_PER_PASS) if c["coin"] != MARKET]
-    if not todo:
-        return {"processed": 0}
-    lo = min(c["lo"] for c in todo) - DAY_MS
-    hi = min(max(c["hi"] for c in todo) + 2 * DAY_MS, now_ms)
-    needs_market = any(segment_of(c["coin"]) == "crypto" for c in todo)
-    market = await _candles(client, MARKET, COARSE["interval"], lo, hi) if needs_market else None
-    rows: list[tuple[str, int, float]] = []
-    for c in todo:
-        candles = await _candles(client, c["coin"], COARSE["interval"], c["lo"] - DAY_MS, min(c["hi"] + 2 * DAY_MS, now_ms))
-        bench = market if segment_of(c["coin"]) == "crypto" else None
-        rows.extend(baseline_from_candles(c["coin"], candles, bench, COARSE))
-    db.insert_baseline_days(rows)
-    logger.info("Témoin : %d jours pour %s", len(rows), ",".join(c["coin"] for c in todo))
-    return {"processed": 0, "baseline_days": len(rows), "coins": [c["coin"] for c in todo]}
+async def refresh_index(client, now_ms: int, batch: int = INDEX_COINS_PER_PASS) -> dict:
+    """Ajoute à l'indice les heures manquantes de quelques marchés alertés, les
+    moins à jour d'abord. Chaque marché est relu une fois par jour."""
+    stored = db.kv_get(_INDEX_KEY)
+    # {marché: prochaine heure à ajouter}
+    cursors: dict[str, int] = dict(stored[1]) if stored else {}
+    this_hour = now_ms // HOUR_MS
+    floor = this_hour - LOOKBACK_DAYS * 24
+    known = {r["coin"]: r["first_ts"] for r in db.alerted_coins(now_ms - LOOKBACK_DAYS * DAY_MS)}
+    # Début commun par segment : un indice dont la composition change avec les
+    # dates de première alerte ne serait pas comparable dans le temps.
+    start = {}
+    for coin, ts in known.items():
+        seg = segment_of(coin)
+        start[seg] = min(start.get(seg, this_hour), max(floor, ts // HOUR_MS))
+    due = sorted((c for c in known if this_hour - cursors.get(c, 0) >= 24), key=lambda c: (cursors.get(c, 0), c))
+    chosen = due[:batch]
+    if not chosen:
+        return {}
+    results = await asyncio.gather(
+        *(_candles(client, c, "1h", max(cursors.get(c, 0), start[segment_of(c)]) * HOUR_MS, now_ms) for c in chosen),
+        return_exceptions=True,
+    )
+    add: dict[tuple[str, int], list[float]] = {}
+    failed = []
+    for coin, candles in zip(chosen, results):
+        if isinstance(candles, BaseException):
+            failed.append(coin)
+            continue
+        since = max(cursors.get(coin, 0), start[segment_of(coin)])
+        # L'ouverture de l'heure en cours est connue : l'heure précédente est complète.
+        for hour, r in hourly_returns(candles):
+            if since <= hour < this_hour:
+                add.setdefault((segment_of(coin), hour), []).append(r)
+        # Marché retiré ou sans bougie : marqué à jour, sinon il bloquerait la file.
+        cursors[coin] = this_hour
+    db.add_market_hours([(s, h, math.fsum(v), len(v)) for (s, h), v in add.items()], _INDEX_KEY, now_ms, cursors)
+    return {"index_coins": len(chosen) - len(failed), "index_failed": failed, "index_left": len(due) - len(chosen)}
 
 
 async def _candles(client, coin: str, interval: str, lo: int, hi: int) -> list[tuple[int, float]]:
@@ -340,13 +459,27 @@ async def _candles(client, coin: str, interval: str, lo: int, hi: int) -> list[t
 
 
 def summary() -> dict:
+    """Résumé précalculé ; calculé à la volée s'il manque ou date d'un ancien format."""
+    stored = db.kv_get(_SUMMARY_KEY)
+    if stored and stored[1].get("version") == SUMMARY_VERSION:
+        return stored[1]
+    return compute_summary(int(time.time() * 1000))
+
+
+def store_summary(now_ms: int) -> None:
+    db.kv_set(_SUMMARY_KEY, now_ms, compute_summary(now_ms))
+
+
+def compute_summary(now_ms: int) -> dict:
     rows = db.alert_outcomes_rows(LOOKBACK_DAYS)
-    since_day = (int(time.time() * 1000) - LOOKBACK_DAYS * DAY_MS) // DAY_MS
-    baseline = db.baseline_rows(since_day)
+    hours: dict[str, list[tuple[int, float, int]]] = {}
+    for r in db.market_hours_rows(now_ms // HOUR_MS - LOOKBACK_DAYS * 24):
+        hours.setdefault(r["segment"], []).append((r["hour"], r["sum_ret"], r["n"]))
     return {
-        "groups": aggregate(rows, baseline),
+        "version": SUMMARY_VERSION,
+        "ts": now_ms,
+        "groups": aggregate(rows, {s: MarketIndex(v) for s, v in hours.items()}),
         "outcomes": len(rows),
-        "baseline_days": len(baseline),
         "horizons_h": list(HORIZONS_H),
         "lookback_days": LOOKBACK_DAYS,
     }

@@ -195,16 +195,16 @@ def init_db() -> None:
         # 1 h n'est pas mesurable et ne doit pas rester « en attente ».
         conn.execute("ALTER TABLE alert_outcomes ADD COLUMN IF NOT EXISTS resolution_min INTEGER NOT NULL DEFAULT 15")
 
-        # Témoin du track record : rendement à 24 h relatif au BTC de chaque coin
-        # alerté, pour CHAQUE jour ordinaire couvert par ses bougies. Sert à dire
-        # si un coin fait mieux ou moins bien que d'habitude après une alerte.
+        # Témoin du track record : indice horaire équipondéré des marchés alertés
+        # (remplace baseline_days, conservée mais plus alimentée).
         conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS baseline_days (
-                coin TEXT NOT NULL,
-                day INTEGER NOT NULL,
-                excess_24h DOUBLE PRECISION NOT NULL,
-                PRIMARY KEY (coin, day)
+            CREATE TABLE IF NOT EXISTS market_hours (
+                segment TEXT NOT NULL,
+                hour INTEGER NOT NULL,
+                sum_ret DOUBLE PRECISION NOT NULL,
+                n INTEGER NOT NULL,
+                PRIMARY KEY (segment, hour)
             )
             """
         )
@@ -661,13 +661,13 @@ def resolve_alerts_bulk(pairs: list[tuple[str, str]], ts: int) -> int:
         return cur.rowcount
 
 
-def get_alerts(limit: int = 100, only_active: bool = True) -> list[dict]:
+def get_alerts(limit: int = 100, only_active: bool = True, exclude: list[str] | None = None) -> list[dict]:
     with get_conn() as conn:
-        q = "SELECT * FROM alerts"
+        q = "SELECT * FROM alerts WHERE criterion <> ALL(%s)"
         if only_active:
-            q += " WHERE active = 1 AND acknowledged = 0"
+            q += " AND active = 1 AND acknowledged = 0"
         q += " ORDER BY ts DESC LIMIT %s"
-        return conn.execute(q, (limit,)).fetchall()
+        return conn.execute(q, (exclude or [], limit)).fetchall()
 
 
 def get_alert(alert_id: int) -> dict | None:
@@ -687,12 +687,14 @@ def acknowledge_alert(alert_id: int) -> bool:
         return cur.rowcount > 0
 
 
-def acknowledge_all() -> int:
-    """Acquitte toutes les alertes actives. Retourne le nb affecté."""
+def acknowledge_all(exclude: list[str] | None = None) -> int:
+    """Acquitte les alertes actives, sauf les critères exclus (ceux que
+    l'utilisateur a masqués et n'a donc pas vus). Retourne le nb affecté."""
     with get_conn() as conn:
         cur = conn.execute(
-            "UPDATE alerts SET acknowledged = 1, active = 0, resolved_ts = COALESCE(resolved_ts, %s) WHERE active = 1",
-            (int(time.time() * 1000),),
+            "UPDATE alerts SET acknowledged = 1, active = 0, resolved_ts = COALESCE(resolved_ts, %s) "
+            "WHERE active = 1 AND criterion <> ALL(%s)",
+            (int(time.time() * 1000), exclude or []),
         )
         return cur.rowcount
 
@@ -828,38 +830,37 @@ def alert_outcomes_export(after_id: int, limit: int) -> list[list]:
     return [[round(v, 6) if isinstance(v, float) else v for v in (r[c] for c in OUTCOME_EXPORT_COLUMNS)] for r in rows]
 
 
-def insert_baseline_days(rows: list[tuple[str, int, float]]) -> None:
-    """rows : (coin, jour epoch, rendement 24 h − BTC). Idempotent."""
-    if not rows:
-        return
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.executemany(
-                "INSERT INTO baseline_days (coin, day, excess_24h) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-                rows,
-            )
-
-
-def coins_missing_baseline(limit: int) -> list[dict]:
-    """Coins déjà mesurés mais sans aucun jour témoin, avec la plage de leurs alertes."""
+# Indice horaire du marché (témoin du track record) : somme et nombre des
+# rendements horaires, par segment. Additif, donc alimenté marché par marché.
+def alerted_coins(since_ms: int) -> list[dict]:
     with get_conn() as conn:
         return conn.execute(
-            """
-            SELECT o.coin, MIN(o.ts) AS lo, MAX(o.ts) AS hi
-            FROM alert_outcomes o
-            WHERE NOT EXISTS (SELECT 1 FROM baseline_days b WHERE b.coin = o.coin)
-            GROUP BY o.coin
-            ORDER BY MIN(o.ts)
-            LIMIT %s
-            """,
-            (limit,),
+            "SELECT coin, MIN(ts) AS first_ts FROM alert_outcomes WHERE ts > %s GROUP BY coin", (since_ms,)
         ).fetchall()
 
 
-def baseline_rows(since_day: int) -> list[dict]:
+def add_market_hours(rows: list[tuple[str, int, float, int]], cursor_key: str, now_ms: int, cursors: dict) -> None:
+    """Ajoute des rendements à l'indice et avance les curseurs dans la MÊME
+    transaction : un échec entre les deux compterait des heures deux fois."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO market_hours (segment, hour, sum_ret, n) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (segment, hour) DO UPDATE SET "
+                "sum_ret = market_hours.sum_ret + EXCLUDED.sum_ret, n = market_hours.n + EXCLUDED.n",
+                rows,
+            )
+        conn.execute(
+            "INSERT INTO kv (key, ts, value) VALUES (%s, %s, %s) "
+            "ON CONFLICT (key) DO UPDATE SET ts = EXCLUDED.ts, value = EXCLUDED.value",
+            (cursor_key, now_ms, Jsonb(cursors)),
+        )
+
+
+def market_hours_rows(since_hour: int) -> list[dict]:
     with get_conn() as conn:
         return conn.execute(
-            "SELECT coin, day, excess_24h FROM baseline_days WHERE day >= %s", (since_day,)
+            "SELECT segment, hour, sum_ret, n FROM market_hours WHERE hour >= %s", (since_hour,)
         ).fetchall()
 
 

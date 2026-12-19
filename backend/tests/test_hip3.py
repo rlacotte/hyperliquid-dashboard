@@ -107,10 +107,12 @@ def test_hip3_sans_reference_rendement_brut():
     assert o["ret_1h"] == pytest.approx(104 / 100 - 1)
 
 
-def test_temoin_hip3_en_rendement_brut():
-    hourly = [(i * H, 100.0 * (1.01 ** (i / 24))) for i in range(24 * 4)]
-    rows = tr.baseline_from_candles("xyz:GOLD", hourly, None, tr.COARSE)
-    assert rows and all(abs(x - 0.01) < 1e-3 for _, _, x in rows)
+def test_le_temoin_hip3_est_l_indice_hip3():
+    """Comparé aux autres marchés HIP-3, jamais à l'indice crypto."""
+    n = 30
+    idx = {"hip3": tr.MarketIndex([(h, 0.0, n) for h in range(40)]), "crypto": tr.MarketIndex([(h, 0.05 * n, n) for h in range(40)])}
+    item = {"coin": "xyz:GOLD", "ts": 0, "criterion": "volume", "sign": 0, "ret_24h": 0.01, "btc_24h": 0.0}
+    assert tr.aggregate([item], idx)[0]["horizons"]["24h"]["diff"] == 0.01
 
 
 def test_groupes_separes_crypto_et_hip3():
@@ -138,7 +140,9 @@ def test_lot_100_pourcent_hip3_ne_telecharge_pas_le_btc(monkeypatch):
     monkeypatch.setattr(tr.db, "try_claim", lambda *a: True)
     monkeypatch.setattr(tr.db, "pending_alert_outcomes", lambda *a: pending)
     monkeypatch.setattr(tr.db, "upsert_alert_outcomes", lambda rows, ts: None)
-    monkeypatch.setattr(tr.db, "insert_baseline_days", lambda rows: None)
+    monkeypatch.setattr(tr.db, "alerted_coins", lambda since: [])
+    monkeypatch.setattr(tr.db, "kv_get", lambda k: None)
+    monkeypatch.setattr(tr.db, "try_claim", lambda key, *a: key == tr._PASS_KEY)
     client = Candles()
     asyncio.run(tr.maybe_process(client, now))
     assert client.calls == ["xyz:TSLA"]

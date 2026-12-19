@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { usePolling } from "../hooks/usePolling";
-import { signalLabel, verdict, MIN_CLUSTERS, MIN_COINS, type HorizonKey, type TrackGroup } from "../signals";
-import { colorPct } from "../format";
+import { signalLabel, verdict, MIN_CLUSTERS, MIN_COINS, MIN_DAYS, type HorizonKey, type TrackGroup } from "../signals";
+import { colorPct, fmtAgo } from "../format";
 import { InfoTip } from "../components/InfoTip";
 
 const HORIZONS: HorizonKey[] = ["1h", "4h", "24h"];
@@ -34,6 +34,7 @@ export function SignalsPage() {
         {track.data && (
           <span className="text-xs text-gray-500">
             {track.data.outcomes.toLocaleString("fr-FR")} alertes mesurées · {track.data.lookback_days} derniers jours
+            {track.data.ts ? ` · calculé il y a ${fmtAgo(track.data.ts)}` : ""}
           </span>
         )}
       </div>
@@ -50,15 +51,17 @@ export function SignalsPage() {
             donc le coin au BTC sur la même fenêtre.
           </li>
           <li>
-            <span className="text-gray-300">Prudence statistique</span> : les alertes d'un même coin le même jour décrivent un seul épisode — le verdict porte
-            sur ces épisodes (grappes coin × jour), pas sur le nombre brut d'alertes. Aucun verdict sous {MIN_CLUSTERS} épisodes ni sous {MIN_COINS} coins
-            distincts ; « significatif » signifie un test binomial à z ≥ 2 sur les épisodes.
+            <span className="text-gray-300">Témoin (4 h et 24 h)</span> : chaque alerte est comparée à la moyenne des autres marchés au même moment —
+            cryptos avec cryptos, HIP-3 avec HIP-3. C'est ce qui sépare l'effet du signal d'un mouvement général. À 1 h, la mesure ne se compare qu'au
+            BTC et le signale.
           </li>
           <li>
-            <span className="text-gray-300">Témoin (24 h)</span> : les alertes se déclenchent surtout sur des altcoins volatils, qui peuvent sous-performer
-            le BTC en général. Le verdict compare donc les épisodes d'alerte aux jours ordinaires des mêmes coins sur la même période (test de deux
-            proportions). Les horizons 1 h et 4 h n'ont pas encore de témoin : leur verdict ne compare qu'au BTC et le signale.
+            <span className="text-gray-300">Prudence statistique</span> : les alertes d'un même coin le même jour forment un seul épisode, et l'incertitude
+            est calculée par blocs de 3 jours, car les coins alertés ensemble bougent ensemble. Aucun verdict sous {MIN_CLUSTERS} épisodes, {MIN_DAYS} jours
+            ou {MIN_COINS} coins distincts. ● : l'intervalle à 95 % exclut zéro et l'épisode médian va dans le même sens. Sur une cinquantaine de mesures,
+            deux ou trois peuvent passer ce seuil par hasard.
           </li>
+          <li>Frais, funding et glissement ne sont pas déduits : un écart mesuré n'est pas un gain réalisable.</li>
           <li>Source : bougies Hyperliquid, indépendantes des interruptions passées de notre collecte. Rattrapage progressif de l'historique.</li>
         </ul>
       </section>
@@ -79,11 +82,11 @@ export function SignalsPage() {
                 <Th secondary help="Part des cas où le prix a monté sur l'horizon.">Hausse</Th>
                 <Th secondary>Moyen</Th>
                 <Th secondary help="Plus robuste que la moyenne aux mouvements extrêmes.">Médian</Th>
-                <Th help="Crypto : rendement du coin moins celui du BTC sur la même fenêtre. HIP-3 : rendement brut (pas de référence commune à des actions, de l'or et des devises).">vs réf.</Th>
-                <Th secondary help="Crypto : part des cas où le coin a fait mieux que le BTC. HIP-3 : part des cas en hausse.">Bat la réf.</Th>
-                <Th secondary help="Épisodes indépendants : alertes regroupées par coin et par jour. C'est l'effectif réel du test.">Épisodes</Th>
-                <Th secondary help="Horizon 24 h : part des jours ORDINAIRES où ces mêmes coins ont battu le BTC sur la même période. C'est la référence du verdict.">
-                  Témoin
+                <Th help="Crypto : rendement du coin moins celui du BTC sur la même fenêtre, en moyenne par épisode. HIP-3 : rendement brut (pas de référence commune à des actions, de l'or et des devises).">vs réf.</Th>
+                <Th secondary help="Crypto : part des épisodes où le coin a fait mieux que le BTC. HIP-3 : part des épisodes en hausse.">Bat la réf.</Th>
+                <Th secondary help="Alertes regroupées par coin et par jour, puis nombre de jours distincts couverts.">Épisodes</Th>
+                <Th secondary help="Écart moyen par épisode aux autres marchés au même moment. C'est la base du verdict à 4 h et 24 h.">
+                  vs autres marchés
                 </Th>
                 <Th align="left" last>
                   Verdict
@@ -129,13 +132,18 @@ function GroupRow({ g, h }: { g: TrackGroup; h: HorizonKey }) {
       <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_up)}</td>
       <td className={`hidden sm:table-cell px-3 py-2 text-right tabular-nums ${s.mean === undefined ? "text-gray-600" : colorPct(s.mean)}`}>{pct(s.mean)}</td>
       <td className={`hidden sm:table-cell px-3 py-2 text-right tabular-nums ${s.median === undefined ? "text-gray-600" : colorPct(s.median)}`}>{pct(s.median)}</td>
-      <td className={`px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc == null ? "text-gray-600" : colorPct(s.mean_vs_btc)}`}>
-        {pct(s.mean_vs_btc)}
+      <td className={`px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc_clusters == null ? "text-gray-600" : colorPct(s.mean_vs_btc_clusters)}`}>
+        {pct(s.mean_vs_btc_clusters)}
       </td>
-      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_beat_btc)}</td>
-      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-400">{s.n_clusters ?? "—"}</td>
-      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-400" title={s.baseline_n ? `${s.baseline_n} jours ordinaires` : undefined}>
-        {s.baseline_p_beat !== undefined ? share(s.baseline_p_beat) : "—"}
+      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_beat_btc_clusters)}</td>
+      <td className="hidden sm:table-cell px-3 py-2 text-right tabular-nums text-gray-400">{s.n_clusters ?? "—"}
+        {s.n_days !== undefined && <span className="text-[11px] text-gray-600"> / {s.n_days} j</span>}
+      </td>
+      <td
+        className={`hidden sm:table-cell px-3 py-2 text-right font-semibold tabular-nums ${s.diff === undefined ? "text-gray-600" : colorPct(s.diff)}`}
+        title={s.diff_ci ? `Intervalle à 95 % : ${pct(s.diff_ci[0])} à ${pct(s.diff_ci[1])} · médiane ${pct(s.diff_median)} · ${s.matched_n} épisodes` : undefined}
+      >
+        {pct(s.diff)}
       </td>
       <td className={`px-3 py-2 text-xs ${tone}`}>
         {v.significant && <span className="mr-1">●</span>}

@@ -62,9 +62,9 @@ export const api = {
     ),
   funding: (coin: string, hours = 72) =>
     getJson<FundingPoint[]>(`/api/markets/${coin}/funding?hours=${hours}`),
-  alerts: (limit = 100, onlyActive = true) =>
+  alerts: (limit = 100, onlyActive = true, exclude: string[] = []) =>
     getJson<Alert[]>(
-      `/api/alerts?limit=${limit}&only_active=${onlyActive}`
+      `/api/alerts?limit=${limit}&only_active=${onlyActive}&exclude=${exclude.join(",")}`
     ),
   ackAlert: async (id: number): Promise<Alert> => {
     const resp = await fetch(`${BASE}/api/alerts/${id}/ack`, { method: "PATCH" });
@@ -80,8 +80,9 @@ export const api = {
       sendJson<TelegramSub>("PUT", "/api/telegram/subscription", code, body),
     remove: (code: string) => sendJson<{ deleted: boolean }>("DELETE", "/api/telegram/subscription", code),
   },
-  ackAll: async (): Promise<{ acknowledged: number }> => {
-    const resp = await fetch(`${BASE}/api/alerts/ack-all`, { method: "POST" });
+  /** `exclude` : critères masqués, que l'utilisateur n'a pas vus — jamais acquittés. */
+  ackAll: async (exclude: string[] = []): Promise<{ acknowledged: number }> => {
+    const resp = await fetch(`${BASE}/api/alerts/ack-all?exclude=${exclude.join(",")}`, { method: "POST" });
     if (!resp.ok) throw new Error(`API ${resp.status}`);
     return resp.json();
   },

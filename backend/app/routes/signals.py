@@ -1,9 +1,12 @@
 """Route : track record public des alertes."""
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, Header, HTTPException, Query
 
 from .. import db, track_record
+from ..hyperliquid_client import fresh_client
 from .cron import _authorized
 
 router = APIRouter(prefix="/api", tags=["signals"])
@@ -23,7 +26,6 @@ async def get_track_record():
 async def export_outcomes(
     after_id: int = Query(0, ge=0),
     limit: int = Query(8000, ge=1, le=10000),
-    baseline: bool = Query(False, description="Joindre les jours témoins"),
     authorization: str | None = Header(default=None),
 ):
     """Résultats bruts pour analyse hors ligne (lecture seule, CRON_SECRET).
@@ -34,11 +36,26 @@ async def export_outcomes(
     if not _authorized(authorization):
         raise HTTPException(status_code=401, detail="Non autorisé")
     rows = db.alert_outcomes_export(after_id, limit)
-    out: dict = {
+    return {
         "columns": db.OUTCOME_EXPORT_COLUMNS,
         "rows": rows,
         "next": rows[-1][0] if len(rows) == limit else None,
     }
-    if baseline:
-        out["baseline"] = [[b["coin"], b["day"], round(b["excess_24h"], 6)] for b in db.baseline_rows(0)]
-    return out
+
+
+@router.post("/track-record/refresh")
+async def refresh_track_record(
+    batch: int = Query(12, ge=1, le=20), authorization: str | None = Header(default=None)
+):
+    """Avance l'indice du marché d'un gros lot et recalcule le résumé, sans
+    attendre le rythme normal des cycles (protégé par CRON_SECRET)."""
+    if not _authorized(authorization):
+        raise HTTPException(status_code=401, detail="Non autorisé")
+    now_ms = int(time.time() * 1000)
+    # Même verrou que le cycle : deux passes simultanées ajouteraient les mêmes heures.
+    if not db.try_claim(track_record._PASS_KEY, now_ms, 20_000):
+        raise HTTPException(status_code=409, detail="Passe en cours, réessayez dans 20 s")
+    async with fresh_client() as hl:
+        info = await track_record.refresh_index(hl, now_ms, batch)
+    track_record.store_summary(now_ms)
+    return info or {"done": True}

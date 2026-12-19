@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Alert, Criterion, Severity } from "../types";
 import { directionArrow, directionLabel, fmtScore, fmtTime } from "../format";
-import { alertSign, findGroup, segmentOf, verdict, type TrackRecord } from "../signals";
+import { alertSign, findGroup, QUIET_CRITERIA, segmentOf, verdict, type TrackRecord } from "../signals";
 import { href } from "../router";
 
 interface Props {
@@ -11,10 +11,12 @@ interface Props {
   onSelectCoin: (coin: string) => void;
   /** Track record par type d'alerte : affiché sous chaque alerte. */
   track?: TrackRecord | null;
+  /** Alertes d'open interest et de volume affichées (masquées par défaut). */
+  showQuiet: boolean;
+  onToggleQuiet: () => void;
 }
 
 /** Horizon de référence pour le bilan affiché sous chaque alerte. */
-/** 24 h : le seul horizon doté d'un témoin (jours ordinaires des mêmes coins). */
 const HINT_HORIZON = "24h" as const;
 
 /**
@@ -34,7 +36,7 @@ function TrackHint({ alert, track }: { alert: Alert; track: TrackRecord | null |
         ? "Historique : pas encore mesuré"
         : v.tone === "unknown"
           ? `Historique +24 h : ${v.text.charAt(0).toLowerCase()}${v.text.slice(1)}`
-          : `Historique +24 h — ${v.text} (${s.n_clusters} épisodes)`}
+          : `Historique +24 h — ${v.text}`}
     </a>
   );
 }
@@ -76,8 +78,14 @@ function confluenceStyle(alert: Alert) {
   return null;
 }
 
-export function AlertsPanel({ alerts, onAck, onAckAll, onSelectCoin, track }: Props) {
+export function AlertsPanel({ alerts: received, onAck, onAckAll, onSelectCoin, track, showQuiet, onToggleQuiet }: Props) {
   const [filter, setFilter] = useState<Criterion | "all">("all");
+  const isQuiet = (c: Criterion | "all") => c !== "all" && QUIET_CRITERIA.includes(c);
+  // Le serveur les écarte déjà ; ceci masque tout de suite, sans attendre sa réponse.
+  const alerts = showQuiet ? received : received.filter((a) => !isQuiet(a.criterion));
+  useEffect(() => {
+    if (!showQuiet) setFilter((f) => (isQuiet(f) ? "all" : f));
+  }, [showQuiet]);
 
   const filtered = filter === "all" ? alerts : alerts.filter((a) => a.criterion === filter);
 
@@ -101,7 +109,7 @@ export function AlertsPanel({ alerts, onAck, onAckAll, onSelectCoin, track }: Pr
         {alerts.length > 0 && (
           <button
             onClick={onAckAll}
-            title="Acquitter toutes les alertes"
+            title={showQuiet ? "Acquitter toutes les alertes" : "Acquitter toutes les alertes affichées (pas celles qui sont masquées)"}
             className="ml-auto rounded-md border border-bg-border bg-bg-panel px-2 py-1 text-xs text-gray-400 hover:bg-bg-hover hover:text-white"
           >
             Tout acquitter
@@ -112,7 +120,7 @@ export function AlertsPanel({ alerts, onAck, onAckAll, onSelectCoin, track }: Pr
       {/* Filtres par critère */}
       {alerts.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-1">
-          {CRITERION_FILTERS.map((f) => {
+          {CRITERION_FILTERS.filter((f) => showQuiet || !isQuiet(f.value)).map((f) => {
             const count = f.value === "all" ? alerts.length : alerts.filter((a) => a.criterion === f.value).length;
             return (
               <button
@@ -128,6 +136,14 @@ export function AlertsPanel({ alerts, onAck, onAckAll, onSelectCoin, track }: Pr
           })}
         </div>
       )}
+
+      <button
+        onClick={onToggleQuiet}
+        title="Environ la moitié des alertes, pour un effet nul ou très faible sur la suite du cours (voir la page Signaux). Elles restent mesurées et comptent dans la confluence."
+        className="mb-2 self-start text-left text-[11px] text-gray-500 hover:text-gray-300"
+      >
+        {showQuiet ? "Masquer l'open interest et le volume" : "Open interest et volume masqués · afficher"}
+      </button>
 
       {/* Liste */}
       <div className="flex-1 space-y-2 overflow-auto">

@@ -13,7 +13,6 @@ def api(monkeypatch):
     monkeypatch.setattr(config, "RUN_POLLER", False)
     monkeypatch.setattr(config, "CRON_SECRET", "s3cret")
     monkeypatch.setattr(db, "alert_outcomes_export", lambda after, limit: [[after + i + 1, "BTC"] for i in range(min(limit, 3))])
-    monkeypatch.setattr(db, "baseline_rows", lambda since: [{"coin": "ETH", "day": 1, "excess_24h": 0.01}])
     from app.main import app
 
     with TestClient(app) as c:
@@ -27,7 +26,13 @@ def test_export_refuse_sans_le_secret(api):
 
 def test_export_pagine_et_jamais_mis_en_cache(api):
     h = {"Authorization": "Bearer s3cret"}
-    page = api.get("/api/track-record/export?after_id=10&limit=2&baseline=true", headers=h)
-    assert page.json()["next"] == 12 and page.json()["baseline"] == [["ETH", 1, 0.01]]
+    page = api.get("/api/track-record/export?after_id=10&limit=2", headers=h)
+    assert page.json()["next"] == 12
     assert "s-maxage" not in page.headers.get("cache-control", "")
     assert api.get("/api/track-record/export?limit=5", headers=h).json()["next"] is None
+
+
+def test_recalcul_protege_et_jamais_simultane(api, monkeypatch):
+    assert api.post("/api/track-record/refresh").status_code == 401
+    monkeypatch.setattr(db, "try_claim", lambda *a: False)      # un cycle vient de passer
+    assert api.post("/api/track-record/refresh", headers={"Authorization": "Bearer s3cret"}).status_code == 409

@@ -2,14 +2,14 @@
  * Lecture du track record des alertes (cf. backend/app/track_record.py).
  *
  * Le danger d'un track record est de faire dire aux chiffres plus qu'ils ne
- * disent. Ce module encode trois garde-fous :
- * - l'unité statistique est la GRAPPE (coin, jour) et non l'alerte : 85
- *   alertes d'un seul coin décrivent quelques épisodes, pas 85 observations
- *   indépendantes (constaté : un « z = 2,9 » sur un seul coin) ;
- * - pas de verdict sous 3 coins distincts ni sous un nombre minimal de grappes ;
- * - « significatif » suit un test binomial (z ≥ 2 contre 50 %) sur les grappes ;
- * - le verdict porte sur la performance RELATIVE au BTC, pour ne pas confondre
- *   le signal avec le mouvement général du marché.
+ * disent. Les garde-fous :
+ * - l'unité est l'ÉPISODE (coin, jour) et non l'alerte : 85 alertes d'un seul
+ *   coin décrivent quelques épisodes, pas 85 observations ;
+ * - l'incertitude est calculée par blocs de jours : 60 coins alertés le jour où
+ *   le marché se retourne ne sont pas 60 observations ;
+ * - pas de verdict sous 3 coins, 20 épisodes ou 20 jours distincts ;
+ * - à 4 h et 24 h, la comparaison porte sur les AUTRES MARCHÉS AU MÊME MOMENT.
+ *   À 1 h, l'indice horaire serait trop grossier : comparaison au BTC seul.
  */
 import type { Alert, Criterion } from "./types";
 
@@ -23,18 +23,20 @@ export interface HorizonStats {
   n_vs_btc?: number;
   mean_vs_btc?: number | null;
   p_beat_btc?: number | null;
-  /** Épisodes indépendants : grappes (coin, jour). */
+  /** Épisodes (coin, jour). */
   n_clusters?: number;
   mean_vs_btc_clusters?: number | null;
   p_beat_btc_clusters?: number | null;
-  /**
-   * Témoin (horizon 24 h) : jours ordinaires des mêmes coins sur la même
-   * période. Sans lui, une « sous-performance » peut n'être que la dérive
-   * générale des altcoins face au BTC.
-   */
-  baseline_n?: number;
-  baseline_p_beat?: number;
-  baseline_mean?: number;
+  /** Jours distincts couverts par ces épisodes. */
+  n_days?: number;
+  /** Intervalle à 95 % de l'écart moyen à la référence. */
+  excess_ci?: [number, number] | null;
+  /** Écart moyen aux autres marchés au même moment (4 h et 24 h). */
+  matched_n?: number;
+  matched_days?: number;
+  diff?: number;
+  diff_median?: number;
+  diff_ci?: [number, number] | null;
 }
 
 export type Segment = "crypto" | "hip3";
@@ -59,6 +61,9 @@ export interface TrackRecord {
   outcomes: number;
   horizons_h: number[];
   lookback_days: number;
+  /** Absents des réponses antérieures à décembre 2026. */
+  version?: number;
+  ts?: number;
 }
 
 /** Même règle que le backend (signal_sign) : sens de l'alerte. */
@@ -94,25 +99,19 @@ export function findGroup(track: TrackRecord | null | undefined, criterion: stri
   return track?.groups.find((g) => g.criterion === criterion && g.sign === sign && (g.segment ?? "crypto") === segment);
 }
 
-/** En dessous, aucun verdict : la variance d'un petit échantillon domine tout. */
-export const MIN_SAMPLE = 30;
-/** Épisodes indépendants minimum (grappes coin × jour). */
+/** Épisodes (coin × jour) minimum. */
 export const MIN_CLUSTERS = 20;
+/** Un signal concentré sur quelques journées de marché n'est pas mesuré. */
+export const MIN_DAYS = 20;
 /** Un résultat porté par un ou deux coins n'est pas généralisable. */
 export const MIN_COINS = 3;
 
-/** z d'un test de deux proportions (groupe contre témoin). */
-export function twoProportionZ(p1: number, n1: number, p2: number, n2: number): number {
-  if (n1 <= 0 || n2 <= 0) return 0;
-  const p = (p1 * n1 + p2 * n2) / (n1 + n2);
-  const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
-  return se > 0 ? (p1 - p2) / se : 0;
-}
-
-/** z d'un test binomial d'une proportion contre 50 %. */
-export function binomialZ(p: number, n: number): number {
-  return n > 0 ? (p - 0.5) / Math.sqrt(0.25 / n) : 0;
-}
+/**
+ * Alertes masquées par défaut : environ la moitié du volume, pour un effet nul
+ * ou très faible sur la suite du cours. Elles continuent d'être émises et
+ * mesurées, et comptent toujours dans la confluence.
+ */
+export const QUIET_CRITERIA: Criterion[] = ["open_interest", "volume"];
 
 export interface Verdict {
   tone: "positive" | "negative" | "neutral" | "unknown";
@@ -120,52 +119,39 @@ export interface Verdict {
   significant: boolean;
 }
 
+const pct = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(2)} %`;
+
 /**
- * Le coin a-t-il fait mieux ou moins bien que le BTC après ce type d'alerte ?
+ * Le coin a-t-il fait mieux ou moins bien que les autres après ce type d'alerte ?
  *
- * Volontairement sans thèse de trading : on dit ce qui s'est passé (« a
- * sous-performé le BTC »), pas ce qu'il faudrait faire. Une même mesure se lit
- * différemment selon la stratégie (suivre ou prendre à contre-pied).
- */
-/**
+ * Volontairement sans thèse de trading : on dit ce qui s'est passé, pas ce
+ * qu'il faudrait faire.
+ *
  * `benchmark` : "BTC" pour les cryptos ; null pour le HIP-3, mesuré en
- * rendement brut (aucune référence commune à des actions, de l'or et des
- * devises) — « battre la référence » y signifie simplement « monter ».
+ * rendement brut (aucune référence commune à des actions, de l'or et des devises).
  */
 export function verdict(h: HorizonStats | undefined, coins: number, benchmark: string | null = "BTC"): Verdict {
-  const beat = benchmark ? `battent le ${benchmark}` : "montent";
-  const vs = benchmark ? `le ${benchmark}` : "la normale";
-  const n = h?.n_clusters ?? 0;
-  const p = h?.p_beat_btc_clusters;
-  const mean = h?.mean_vs_btc_clusters;
-  if (!h || !h.n_vs_btc || !n || p === null || p === undefined || mean === null || mean === undefined) {
-    return { tone: "unknown", text: "Pas encore de mesure", significant: false };
-  }
-  if (coins < MIN_COINS) {
-    return { tone: "unknown", text: `Concentré sur ${coins} coin${coins > 1 ? "s" : ""} : non généralisable`, significant: false };
-  }
-  if (n < MIN_CLUSTERS) {
-    return { tone: "unknown", text: `Trop peu d'épisodes indépendants (${n})`, significant: false };
-  }
-  const share = (x: number) => `${Math.round(x * 100)} %`;
+  const unknown = (text: string): Verdict => ({ tone: "unknown", text, significant: false });
+  if (!h || !h.n_vs_btc || !h.n_clusters) return unknown("Pas encore de mesure");
+  if (coins < MIN_COINS) return unknown(`Concentré sur ${coins} coin${coins > 1 ? "s" : ""} : non généralisable`);
 
-  // Avec témoin : la bonne question est « mieux ou moins bien que d'habitude ? »
-  if (h.baseline_n && h.baseline_n >= MIN_SAMPLE && h.baseline_p_beat !== undefined) {
-    const z = twoProportionZ(p, n, h.baseline_p_beat, h.baseline_n);
-    const significant = Math.abs(z) >= 2;
-    const detail = `${share(p)} des épisodes ${beat}, contre ${share(h.baseline_p_beat)} les jours ordinaires`;
-    if (!significant) return { tone: "neutral", text: `Comme d'habitude — ${detail}`, significant };
-    return p > h.baseline_p_beat
-      ? { tone: "positive", text: `Mieux que d'habitude — ${detail}`, significant }
-      : { tone: "negative", text: `Moins bien que d'habitude — ${detail}`, significant };
-  }
+  const peers = h.diff !== undefined && (h.matched_n ?? 0) > 0;
+  const n = peers ? h.matched_n! : h.n_clusters;
+  const days = (peers ? h.matched_days : h.n_days) ?? 0;
+  const mean = peers ? h.diff! : h.mean_vs_btc_clusters;
+  const ci = peers ? h.diff_ci : h.excess_ci;
+  if (n < MIN_CLUSTERS) return unknown(`Trop peu d'épisodes (${n})`);
+  if (days < MIN_DAYS) return unknown(`Trop peu de jours distincts (${days})`);
+  if (!ci || mean === null || mean === undefined) return unknown("Mesure en cours de recalcul");
 
-  // Sans témoin (horizons 1 h, 4 h) : comparaison au BTC seul, signalée comme telle.
-  const z = binomialZ(p, n);
-  const significant = Math.abs(z) >= 2;
-  if (!significant) return { tone: "neutral", text: `Pas d'écart mesurable avec ${vs} (sans témoin)`, significant };
-  const pct = `${mean >= 0 ? "+" : ""}${(mean * 100).toFixed(2)} %`;
-  return p > 0.5
-    ? { tone: "positive", text: benchmark ? `Surperforme le ${benchmark} (${pct} par épisode, sans témoin)` : `Monte (${pct} par épisode, sans témoin)`, significant }
-    : { tone: "negative", text: benchmark ? `Sous-performe le ${benchmark} (${pct} par épisode, sans témoin)` : `Baisse (${pct} par épisode, sans témoin)`, significant };
+  const ref = peers ? (benchmark ? "les autres cryptos" : "les autres marchés HIP-3") : benchmark ? `le ${benchmark}` : null;
+  const range = `${pct(mean)} par épisode (entre ${pct(ci[0])} et ${pct(ci[1])})`;
+  const note = peers ? "" : ", sans témoin";
+  // L'écart doit exister aussi pour l'épisode médian : sinon il ne tient qu'à quelques cas extrêmes.
+  const broad = !peers || h.diff_median === undefined || Math.sign(h.diff_median) === Math.sign(mean);
+  const significant = (ci[0] > 0 || ci[1] < 0) && broad;
+  if (!significant) return { tone: "neutral", text: `Pas d'écart établi${ref ? ` avec ${ref}` : ""} : ${range}${note}`, significant };
+  const better = mean > 0;
+  const lead = ref ? `${better ? "Mieux" : "Moins bien"} que ${ref}` : better ? "Monte" : "Baisse";
+  return { tone: better ? "positive" : "negative", text: `${lead} : ${range}${note}`, significant };
 }

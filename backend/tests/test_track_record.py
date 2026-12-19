@@ -85,9 +85,9 @@ def test_resultat_incomplet_si_24h_pas_encore_ecoulees():
 
 
 # --- Agrégats ------------------------------------------------------------------------
-def row(criterion, sign, r1, b1=0.0, coin="ETH", ts=0):
+def row(criterion, sign, r1, b1=0.0, coin="ETH", ts=0, r24=None, b24=None):
     return {"coin": coin, "ts": ts, "criterion": criterion, "sign": sign, "ret_1h": r1, "btc_1h": b1,
-            "ret_4h": None, "btc_4h": None, "ret_24h": None, "btc_24h": None}
+            "ret_4h": None, "btc_4h": None, "ret_24h": r24, "btc_24h": b24}
 
 
 def test_agrege_par_critere_et_sens():
@@ -135,6 +135,14 @@ class FakeClient:
         return [{"t": lo + i * step, "o": "100"} for i in range(n)]
 
 
+def _sans_indice(monkeypatch):
+    async def rien(*a):
+        return {}
+
+    monkeypatch.setattr(tr, "refresh_index", rien)
+    monkeypatch.setattr(tr.db, "try_claim", lambda key, *a: key == tr._PASS_KEY)
+
+
 def test_lot_borne_et_resultats_enregistres(monkeypatch):
     now = 100 * 86400_000
     pending = [
@@ -145,7 +153,7 @@ def test_lot_borne_et_resultats_enregistres(monkeypatch):
     monkeypatch.setattr(tr.db, "try_claim", lambda *a: True)
     monkeypatch.setattr(tr.db, "pending_alert_outcomes", lambda *a: pending)
     monkeypatch.setattr(tr.db, "upsert_alert_outcomes", lambda rows, ts: saved.extend(rows))
-    monkeypatch.setattr(tr.db, "insert_baseline_days", lambda rows: None)
+    _sans_indice(monkeypatch)
     client = FakeClient()
 
     info = asyncio.run(tr.maybe_process(client, now))
@@ -174,7 +182,7 @@ def test_le_marche_n_est_pas_telecharge_deux_fois(monkeypatch):
     monkeypatch.setattr(tr.db, "try_claim", lambda *a: True)
     monkeypatch.setattr(tr.db, "pending_alert_outcomes", lambda *a: pending)
     monkeypatch.setattr(tr.db, "upsert_alert_outcomes", lambda rows, ts: None)
-    monkeypatch.setattr(tr.db, "insert_baseline_days", lambda rows: None)
+    _sans_indice(monkeypatch)
     client = FakeClient()
     asyncio.run(tr.maybe_process(client, now))
     assert client.calls == ["BTC"]
@@ -216,7 +224,7 @@ def test_lot_mixte_demande_les_bonnes_resolutions(monkeypatch):
     monkeypatch.setattr(tr.db, "try_claim", lambda *a: True)
     monkeypatch.setattr(tr.db, "pending_alert_outcomes", lambda *a: pending)
     monkeypatch.setattr(tr.db, "upsert_alert_outcomes", lambda rows, ts: saved.extend(rows))
-    monkeypatch.setattr(tr.db, "insert_baseline_days", lambda rows: None)
+    _sans_indice(monkeypatch)
     client = FakeClient()
     asyncio.run(tr.maybe_process(client, now))
 
@@ -253,51 +261,176 @@ def test_grappes_par_coin_et_par_jour():
     assert h["mean_vs_btc_clusters"] == pytest.approx((0.03 - 0.01 - 0.03) / 3, abs=1e-6)
 
 
-# --- Témoin ------------------------------------------------------------------------
+# --- Témoin : indice horaire du marché ---------------------------------------------------
 D = 86400_000
 
 
-def test_temoin_un_point_par_jour_complet():
-    # Coin +2 %/jour, BTC +1 %/jour → excès ≈ +1 % chaque jour.
-    hourly_coin = [(i * H, 100 * (1.02 ** (i / 24))) for i in range(24 * 5)]
-    hourly_btc = [(i * H, 100 * (1.01 ** (i / 24))) for i in range(24 * 5)]
-    rows = tr.baseline_from_candles("ETH", hourly_coin, hourly_btc, tr.COARSE)
-    # 5 jours de bougies → jours 1, 2, 3 complets (le jour 0 démarre à t=0 mais
-    # le premier minuit pris est le suivant ; le dernier doit avoir 24 h après lui).
-    assert [d for _, d, _ in rows] == [1, 2, 3]
-    assert all(abs(x - 0.01) < 1e-3 for _, _, x in rows)
+def test_rendements_horaires_sans_combler_les_trous():
+    candles = [(10 * H, 100.0), (11 * H, 110.0), (13 * H, 99.0), (14 * H, 99.0)]     # heure 12 absente
+    assert tr.hourly_returns(candles) == [(10, pytest.approx(0.1)), (13, 0.0)]
 
 
-def test_pas_de_temoin_pour_le_btc_lui_meme():
-    hourly = [(i * H, 100.0) for i in range(24 * 4)]
-    assert tr.baseline_from_candles("BTC", hourly, hourly, tr.COARSE) == []
+def _index(returns, n=30, first=0):
+    return tr.MarketIndex([(first + i, r * n, n) for i, r in enumerate(returns)])
 
 
-def test_temoin_apparie_memes_coins_meme_periode_hors_jours_d_alerte():
-    items = [
-        {"coin": "A", "ts": 10 * D + 5, "ret_24h": 0.0, "btc_24h": 0.0},
-        {"coin": "A", "ts": 12 * D + 5, "ret_24h": 0.0, "btc_24h": 0.0},
-    ]
-    baseline = [
-        {"coin": "A", "day": 10, "excess_24h": 0.9},   # jour d'alerte : exclu
-        {"coin": "A", "day": 11, "excess_24h": 0.02},  # retenu
-        {"coin": "A", "day": 13, "excess_24h": 0.5},   # hors période : exclu
-        {"coin": "B", "day": 11, "excess_24h": -0.4},  # autre coin : exclu
-    ]
-    m = tr._matched_baseline(items, baseline)
-    assert m == {"baseline_n": 1, "baseline_p_beat": 1.0, "baseline_mean": 0.02}
+def test_indice_compose_les_heures_et_demarre_apres_l_alerte():
+    idx = _index([0.10, 0.01, 0.02, 0.0])
+    # Alerte à 00:20 : la première heure (+10 %, celle de l'alerte) est exclue.
+    assert idx.window(20 * 60_000, 2) == pytest.approx(1.01 * 1.02 - 1)
+    assert idx.window(0, 1) == pytest.approx(0.10)                                   # pile à l'heure
+    assert idx.window(3 * H, 2) is None                                              # dépasse la fin
+    assert tr.MarketIndex([]).window(0, 4) is None
 
 
-def test_rattrapage_du_temoin_quand_les_alertes_sont_a_jour(monkeypatch):
-    now = 300 * D
-    stored = []
-    monkeypatch.setattr(tr.db, "try_claim", lambda *a: True)
-    monkeypatch.setattr(tr.db, "pending_alert_outcomes", lambda *a: [])
-    monkeypatch.setattr(tr.db, "coins_missing_baseline", lambda limit: [{"coin": "SOL", "lo": 200 * D, "hi": 205 * D}])
-    monkeypatch.setattr(tr.db, "insert_baseline_days", lambda rows: stored.extend(rows))
+def test_une_heure_incomplete_invalide_la_fenetre():
+    rows = [(h, 0.0, 100) for h in range(10)] + [(10, 0.0, 40), (11, 0.0, 100)]       # 40 marchés sur 100
+    idx = tr.MarketIndex(rows)
+    assert idx.window(5 * H, 4) == 0.0 and idx.window(8 * H, 4) is None
+    assert tr.MarketIndex([(h, 0.0, tr.INDEX_MIN_COINS - 1) for h in range(10)]).window(0, 4) is None
+
+
+def test_ecart_aux_autres_marches_au_meme_moment():
+    """Le coin baisse de 5 %, mais tout le marché aussi : l'alerte n'y est pour rien."""
+    idx = {"crypto": _index([-0.05] + [0.0] * 60)}
+    h24 = tr.aggregate([row("price_change", 1, 0.0, r24=-0.05, b24=-0.01, coin="A", ts=0)], idx)[0]["horizons"]["24h"]
+    assert h24["mean_vs_btc_clusters"] == pytest.approx(-0.04)                        # « sous-performe le BTC »…
+    assert h24["diff"] == pytest.approx(0.0, abs=1e-6) and h24["matched_n"] == 1      # … comme tout le monde
+
+
+def test_pas_de_temoin_a_1h_ni_sans_indice():
+    r = [row("volume", 0, 0.01, coin="A", ts=0)]
+    assert "diff" not in tr.aggregate(r, {"crypto": _index([0.0] * 60)})[0]["horizons"]["1h"]
+    assert "diff" not in tr.aggregate(r)[0]["horizons"]["24h"]
+
+
+def test_le_temoin_ne_fabrique_pas_d_effet():
+    """Le défaut corrigé. Cours au hasard, aucun signal possible : écarter les
+    jours de hausse du coin annonçait plus de 1 % d'écart ; l'indice, ~0."""
+    import random
+
+    g = random.Random(3)
+    T, N = 24 * 60, 40
+    ret = [[g.gauss(0, 0.015) for _ in range(T)] for _ in range(N)]
+    idx = {"crypto": tr.MarketIndex([(t, sum(x[t] for x in ret), N) for t in range(T)])}
+    items = []
+    for c, x in enumerate(ret):
+        for t in range(1, T - 26):
+            if x[t - 1] >= 0.04:
+                p = 1.0
+                for v in x[t:t + 24]:
+                    p *= 1 + v
+                items.append(row("price_change", 1, 0.0, r24=p - 1, b24=0.0, coin=f"C{c}", ts=t * H))
+    h24 = tr.aggregate(items, idx)[0]["horizons"]["24h"]
+    assert h24["matched_n"] > 100
+    lo, hi = h24["diff_ci"]
+    assert lo < 0 < hi and abs(h24["diff"]) < 0.01
+
+
+# --- Incertitude par blocs de jours --------------------------------------------------
+def test_soixante_coins_le_meme_jour_ne_valent_pas_soixante_observations():
+    import random
+
+    g = random.Random(1)
+    shocks = [g.gauss(0.004, 0.02) for _ in range(12)]
+    many = [(b * tr.BLOCK_DAYS, x) for b, x in enumerate(shocks) for _ in range(60)]
+    few = [(b * tr.BLOCK_DAYS, x) for b, x in enumerate(shocks)]
+    assert tr.block_interval(many) == pytest.approx(tr.block_interval(few), abs=1e-6)
+    lo, hi = tr.block_interval(many)
+    assert lo < 0 < hi                                   # non significatif, alors que n = 720
+
+
+def test_intervalle_classique_quand_tout_est_independant():
+    import statistics as st
+
+    xs = [0.01, -0.02, 0.03, 0.00, 0.02, -0.01, 0.04, 0.01]
+    half = 2.3646 * st.stdev(xs) / len(xs) ** 0.5        # Student, 7 degrés de liberté
+    got = tr.block_interval([(i * tr.BLOCK_DAYS, x) for i, x in enumerate(xs)])
+    assert got == pytest.approx([st.fmean(xs) - half, st.fmean(xs) + half], abs=2e-5)
+
+
+def test_trop_peu_de_blocs_pas_d_intervalle():
+    assert tr.block_interval([(0, 0.1), (1, 0.2), (3, 0.1), (6, 0.1), (9, 0.1)]) is None
+
+
+@pytest.mark.parametrize("df, t", [(4, 2.7764), (10, 2.2281), (30, 2.0423)])
+def test_quantile_de_student(df, t):
+    assert tr._t975(df) == pytest.approx(t, rel=0.01)
+
+
+# --- L'indice avance même quand des alertes attendent ------------------------------------
+def _job(monkeypatch, pending=(), kv=None, coins=(), claims=None):
+    state = {"kv": dict(kv or {}), "hours": []}
+
+    def add(rows, key, now, cursors):
+        state["hours"].extend(rows)
+        state["kv"][key] = (now, dict(cursors))
+
+    monkeypatch.setattr(tr.db, "try_claim", lambda key, *a: True if claims is None else key in claims)
+    monkeypatch.setattr(tr.db, "pending_alert_outcomes", lambda *a: list(pending))
+    monkeypatch.setattr(tr.db, "upsert_alert_outcomes", lambda rows, ts: None)
+    monkeypatch.setattr(tr.db, "alerted_coins", lambda since: [{"coin": c, "first_ts": t} for c, t in coins])
+    monkeypatch.setattr(tr.db, "add_market_hours", add)
+    monkeypatch.setattr(tr.db, "market_hours_rows", lambda since: [])
+    monkeypatch.setattr(tr.db, "alert_outcomes_rows", lambda days: [])
+    monkeypatch.setattr(tr.db, "kv_get", lambda k: state["kv"].get(k))
+    monkeypatch.setattr(tr.db, "kv_set", lambda k, ts, v: state["kv"].__setitem__(k, (ts, v)))
+    return state
+
+
+NOW = 300 * D + 10 * 60_000
+
+
+def test_l_indice_avance_meme_avec_des_alertes_en_attente(monkeypatch):
+    pending = [{"alert_id": 1, "coin": "AAA", "ts": NOW - 30 * H, "criterion": "volume", "severity": "warning", "sign": 0}]
+    s = _job(monkeypatch, pending, coins=[("AAA", NOW - 30 * H), ("BBB", NOW - 50 * H), ("xyz:T", NOW - 10 * H)], claims={tr._PASS_KEY})
+    info = asyncio.run(tr.maybe_process(FakeClient(), NOW))
+    assert info["processed"] == 1 and info["index_coins"] == 3 and info["index_left"] == 0
+    by = {(seg, h): n for seg, h, _, n in s["hours"]}
+    # Début commun par segment (AAA relu depuis la première alerte de BBB) ; dernière heure : la précédente.
+    assert {n for (seg, _), n in by.items() if seg == "crypto"} == {2}
+    assert min(h for seg, h in by if seg == "crypto") == (NOW - 50 * H) // H
+    assert max(h for _, h in by) == NOW // H - 1
+
+
+def test_aucune_heure_comptee_deux_fois(monkeypatch):
+    s = _job(monkeypatch, coins=[("AAA", NOW - 50 * H)], claims={tr._PASS_KEY})
     client = FakeClient()
-    info = asyncio.run(tr.maybe_process(client, now))
-    assert info["coins"] == ["SOL"]
-    assert info["baseline_days"] > 0
-    assert {i for _, i in client.intervals} == {"1h"}
-    assert all(r[0] == "SOL" for r in stored)
+    asyncio.run(tr.maybe_process(client, NOW))
+    asyncio.run(tr.maybe_process(client, NOW + 2 * H))            # moins d'un jour après : rien à relire
+    assert client.calls == ["AAA"]
+    asyncio.run(tr.maybe_process(client, NOW + 25 * H))
+    hours = [h for _, h, _, _ in s["hours"]]
+    assert len(hours) == len(set(hours)) and max(hours) - min(hours) + 1 == len(hours)
+
+
+def test_un_marche_en_echec_est_repris_sans_bloquer(monkeypatch):
+    s = _job(monkeypatch, coins=[("AAA", NOW - 50 * H), ("BAD", NOW - 50 * H)], claims={tr._PASS_KEY})
+
+    class Flaky(FakeClient):
+        async def get_candles(self, coin, *a):
+            if coin == "BAD":
+                raise RuntimeError("boom")
+            return await super().get_candles(coin, *a)
+
+    info = asyncio.run(tr.maybe_process(Flaky(), NOW))
+    assert info["index_failed"] == ["BAD"] and "BAD" not in s["kv"][tr._INDEX_KEY][1]
+    assert s["kv"][tr._INDEX_KEY][1]["AAA"] == NOW // H
+
+
+def test_un_indice_en_echec_ne_perd_pas_les_resultats(monkeypatch):
+    _job(monkeypatch, claims={tr._PASS_KEY})
+
+    def boom(*a):
+        raise RuntimeError("base")
+
+    monkeypatch.setattr(tr.db, "alerted_coins", boom)
+    assert asyncio.run(tr.maybe_process(FakeClient(), NOW)) == {"processed": 0}
+
+
+def test_resume_servi_depuis_le_cache_sauf_ancien_format(monkeypatch):
+    s = _job(monkeypatch)
+    s["kv"][tr._SUMMARY_KEY] = (0, {"version": tr.SUMMARY_VERSION, "groups": ["cache"]})
+    assert tr.summary()["groups"] == ["cache"]
+    s["kv"][tr._SUMMARY_KEY] = (0, {"groups": ["ancien"]})
+    assert tr.summary()["groups"] == []
