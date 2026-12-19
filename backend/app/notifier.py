@@ -27,6 +27,7 @@ _SEVERITY_EMOJI = {"info": "ℹ️", "warning": "⚠️", "critical": "🚨"}
 
 # Index des champs dans les tuples d'insertion du _CycleWriter :
 # (coin, ts, criterion, severity, message, details, score, direction)
+_F_CRITERION = 2
 _F_SEVERITY = 3
 _F_MESSAGE = 4
 
@@ -38,9 +39,13 @@ def is_configured() -> bool:
 
 
 def select_notable(created_rows: list[tuple]) -> list[tuple]:
-    """Filtre les alertes créées selon NOTIFY_MIN_SEVERITY."""
+    """Filtre les alertes créées selon NOTIFY_MIN_SEVERITY et NOTIFY_QUIET_CRITERIA."""
     floor = _SEVERITY_RANK.get(config.NOTIFY_MIN_SEVERITY, 2)
-    return [r for r in created_rows if _SEVERITY_RANK.get(r[_F_SEVERITY], 0) >= floor]
+    return [
+        r
+        for r in created_rows
+        if _SEVERITY_RANK.get(r[_F_SEVERITY], 0) >= floor and r[_F_CRITERION] not in config.NOTIFY_QUIET_CRITERIA
+    ]
 
 
 def format_message(rows: list[tuple]) -> str:

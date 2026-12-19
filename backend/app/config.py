@@ -141,6 +141,12 @@ DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 # Défaut critical : sur ~230 perps, les warnings sont trop fréquents pour
 # mériter une interruption.
 NOTIFY_MIN_SEVERITY = os.getenv("NOTIFY_MIN_SEVERITY", "critical")
+# Critères jamais poussés (Telegram, Discord), même critiques : environ la moitié
+# des alertes, pour un effet nul ou très faible sur la suite du cours. Même liste
+# que les alertes masquées dans l'interface (QUIET_CRITERIA, frontend/src/signals.ts).
+NOTIFY_QUIET_CRITERIA = frozenset(
+    c.strip() for c in os.getenv("NOTIFY_QUIET_CRITERIA", "open_interest,volume").split(",") if c.strip()
+)
 
 # --- Bot Telegram (abonnements individuels) -----------------------------------
 # Le même TELEGRAM_BOT_TOKEN sert au bot : chaque visiteur relie sa liste de

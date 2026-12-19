@@ -154,9 +154,24 @@ def test_alertes_critiques_seulement(monkeypatch):
         return True
 
     monkeypatch.setattr(tg, "send", send)
-    rows = [("SOL", 0, "price_change", "warning", "SOL +6 %", {}, None, None), ("VINE", 0, "open_interest", "critical", "VINE <OI>", {}, None, None)]
+    rows = [("SOL", 0, "price_change", "warning", "SOL +6 %", {}, None, None), ("VINE", 0, "funding_rate", "critical", "VINE <funding>", {}, None, None)]
     assert asyncio.run(tg.notify_alerts(fake_client, rows)) == 1
-    assert "VINE &lt;OI&gt;" in sent[5] and "SOL" not in sent[5]
+    assert "VINE &lt;funding&gt;" in sent[5] and "SOL" not in sent[5]
+
+
+def test_open_interest_et_volume_jamais_envoyes_meme_critiques(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(db, "tg_alert_chats", lambda: [5])
+
+    async def send(c, chat_id, text):
+        sent[chat_id] = text
+        return True
+
+    monkeypatch.setattr(tg, "send", send)
+    quiet = [("AAA", 0, c, "critical", f"AAA {c}", {}, None, None) for c in ("open_interest", "volume")]
+    assert asyncio.run(tg.notify_alerts(fake_client, quiet)) == 0 and sent == {}
+    asyncio.run(tg.notify_alerts(fake_client, [*quiet, ("BBB", 0, "price_change", "critical", "BBB +12 %", {}, None, None)]))
+    assert "BBB" in sent[5] and "AAA" not in sent[5]
 
 
 # --- Webhook ------------------------------------------------------------------------

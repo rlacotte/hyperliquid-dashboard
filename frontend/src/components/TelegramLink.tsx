@@ -92,7 +92,7 @@ export function TelegramLink() {
       >
         ✈︎ Telegram relié
       </span>
-      <label className="flex cursor-pointer items-center gap-1 text-gray-400" title="Alertes critiques de tout le marché, en plus des wallets suivis.">
+      <label className="flex cursor-pointer items-center gap-1 text-gray-400" title="Alertes critiques de tout le marché (prix, funding, confluence, arbitrage), en plus des wallets suivis. Open interest et volume ne sont pas envoyés.">
         <input
           type="checkbox"
           checked={tg.critical}

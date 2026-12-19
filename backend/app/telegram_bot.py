@@ -292,7 +292,7 @@ async def watch_wallets(hl_client, c_factory, now_ms: int) -> dict | None:
 
 
 async def notify_alerts(c_factory, created_rows: list[tuple]) -> int:
-    critical = [r for r in created_rows if r[3] == "critical"]
+    critical = [r for r in created_rows if r[3] == "critical" and r[2] not in config.NOTIFY_QUIET_CRITERIA]
     if not critical:
         return 0
     chats = db.tg_alert_chats()
