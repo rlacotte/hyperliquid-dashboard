@@ -96,7 +96,8 @@ export interface CoinGeckoGlobal {
   btc_dominance: number;
   eth_dominance: number;
   total_volume_usd: number;
-  marketcap_change_24h_pct: number;
+  /** Calculée sur nos relevés (celle de CoinGecko se contredit) ; null si l'historique a un trou. */
+  marketcap_change_24h_pct: number | null;
 }
 
 export interface GlobalMetrics {

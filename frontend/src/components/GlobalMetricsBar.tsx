@@ -156,7 +156,7 @@ export function GlobalMetricsBar() {
             </div>
             <Delta
               value={cg.total_marketcap_usd}
-              prev={cg.total_marketcap_usd / (1 + cg.marketcap_change_24h_pct / 100)}
+              prev={cg.marketcap_change_24h_pct === null ? null : cg.total_marketcap_usd / (1 + cg.marketcap_change_24h_pct / 100)}
             />
           </div>
         ) : (

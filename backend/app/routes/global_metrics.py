@@ -39,6 +39,8 @@ async def get_global_metrics():
     crypto = [a for a in assets if ":" not in a.coin]
     metrics = await global_metrics.collect_all(crypto, client._client)
 
+    metrics["coingecko"] = global_metrics.marketcap_change_24h(metrics["coingecko"], metrics["ts"])
+
     # Deltas vs valeurs précédentes (pour afficher la variation).
     # Attention : les métriques CoinGecko sont imbriquées sous metrics["coingecko"],
     # pas à la racine — on teste donc la présence de la section, pas de la clé.

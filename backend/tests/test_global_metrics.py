@@ -89,3 +89,18 @@ def test_une_source_externe_absente_n_interrompt_pas_la_serie(monkeypatch):
         "hl_avg_funding",
         "hl_advance_ratio",
     ]
+
+
+def test_variation_24h_de_la_capitalisation_sur_nos_releves(monkeypatch):
+    """Cas réel : CoinGecko annonçait −1,79 % alors que son total montait de 1,4 %."""
+    cg = {"total_marketcap_usd": 1.8068e12, "marketcap_change_24h_pct": -1.79}
+    asked = []
+    monkeypatch.setattr(gm.db, "get_global_metric_at", lambda metric, ts, tol: asked.append((metric, ts)) or 1.7805e12)
+    out = gm.marketcap_change_24h(cg, 100 * 86_400_000)
+    assert out["marketcap_change_24h_pct"] == pytest.approx(1.477, abs=0.01)
+    assert asked == [("total_marketcap_usd", 99 * 86_400_000)]
+    assert cg["marketcap_change_24h_pct"] == -1.79            # le cache partagé n'est pas modifié
+
+    monkeypatch.setattr(gm.db, "get_global_metric_at", lambda *a: None)
+    assert gm.marketcap_change_24h(cg, 0)["marketcap_change_24h_pct"] is None
+    assert gm.marketcap_change_24h(None, 0) is None

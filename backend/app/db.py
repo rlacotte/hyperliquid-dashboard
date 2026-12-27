@@ -945,6 +945,18 @@ def get_latest_global_metrics(metric: str) -> dict | None:
     return {"ts": r["ts"], "value": r["value"]}
 
 
+def get_global_metric_at(metric: str, ts_ms: int, tolerance_ms: int) -> float | None:
+    """Valeur enregistrée la plus proche de `ts_ms` ; None s'il n'y en a pas à
+    moins de `tolerance_ms` (trou de collecte)."""
+    with get_conn() as conn:
+        r = conn.execute(
+            "SELECT value FROM global_metrics_history "
+            "WHERE metric = %s AND ts BETWEEN %s AND %s ORDER BY abs(ts - %s) LIMIT 1",
+            (metric, ts_ms - tolerance_ms, ts_ms + tolerance_ms, ts_ms),
+        ).fetchone()
+    return r["value"] if r else None
+
+
 def downsample_global_metrics() -> int:
     """Downsample l'historique des métriques globales (même logique que snapshots).
 

@@ -128,6 +128,21 @@ async def fetch_coingecko_global(client: httpx.AsyncClient) -> dict | None:
         return None
 
 
+def marketcap_change_24h(cg: dict | None, now_ms: int) -> dict | None:
+    """Remplace la variation 24 h de CoinGecko par celle de nos propres relevés.
+
+    Le champ `market_cap_change_percentage_24h_usd` contredit les
+    capitalisations de la même API : −1,79 % le 27/12/2026, quand le BTC (55 % du
+    total) prenait +1,8 % et que le total relevé 24 h plus tôt donnait +1,4 %.
+    None si notre historique a un trou à cet endroit.
+    """
+    if not cg:
+        return cg
+    before = db.get_global_metric_at("total_marketcap_usd", now_ms - 86_400_000, 30 * 60_000)
+    change = (cg["total_marketcap_usd"] / before - 1) * 100 if before else None
+    return {**cg, "marketcap_change_24h_pct": change}
+
+
 # --- Assemblage complet ------------------------------------------------------
 async def collect_all(assets: list[AssetMarket], client: httpx.AsyncClient) -> dict:
     """Rassemble toutes les métriques pour /api/global-metrics.
