@@ -1,12 +1,16 @@
 """Routes API : métriques globales de marché."""
 from __future__ import annotations
 
+import logging
 import time
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 
-from .. import cache, db
+from .. import cache, db, move_risk
 from ..hyperliquid_client import get_client
+from .cron import _authorized
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["global-metrics"])
 
@@ -42,7 +46,25 @@ async def get_global_metrics():
         latest = db.get_latest_global_metrics(metric_key)
         prev[metric_key] = latest["value"] if latest else None
 
-    return {**metrics, "prev": prev}
+    return {**metrics, "prev": prev, "move_risk": _move_risk()}
+
+
+def _move_risk() -> dict | None:
+    # Indicateur secondaire : son absence ne doit pas priver la barre du reste.
+    try:
+        return move_risk.current()
+    except Exception:
+        logger.exception("Lecture du risque de mouvement")
+        return None
+
+
+@router.post("/move-risk/refresh")
+async def refresh_move_risk(authorization: str | None = Header(default=None)):
+    """Recalcule le risque de mouvement sans attendre le cycle (CRON_SECRET).
+    Renvoie aussi les erreurs Deribit, pour diagnostiquer depuis l'extérieur."""
+    if not _authorized(authorization):
+        raise HTTPException(status_code=401, detail="Non autorisé")
+    return await move_risk.refresh(get_client()._client, int(time.time() * 1000))
 
 
 @router.get("/global-metrics/history")

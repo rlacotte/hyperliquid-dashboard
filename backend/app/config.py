@@ -176,6 +176,8 @@ CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1
 COINGECKO_API_KEY = os.getenv("COINGECKO_API_KEY", "")
 COINGECKO_BASE_URL = os.getenv("COINGECKO_BASE_URL", "https://api.coingecko.com/api/v3")
 FNG_BASE_URL = os.getenv("FNG_BASE_URL", "https://api.alternative.me/fng")
+# Volatilité implicite (DVOL) et cours journaliers : API publique, sans clé.
+DERIBIT_BASE_URL = os.getenv("DERIBIT_BASE_URL", "https://www.deribit.com/api/v2/public")
 # Durées de cache : la F&G est quotidienne, CoinGecko rafraîchi toutes les minutes.
 FNG_CACHE_TTL_SEC = int(os.getenv("FNG_CACHE_TTL_SEC", "3600"))       # 1h
 COINGECKO_CACHE_TTL_SEC = int(os.getenv("COINGECKO_CACHE_TTL_SEC", "60"))  # 1 min

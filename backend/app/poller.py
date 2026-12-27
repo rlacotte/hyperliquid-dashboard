@@ -227,6 +227,14 @@ async def _poll_with(client: HyperliquidClient) -> dict:
     except Exception:
         logger.exception("Erreur collecte métriques globales")
 
+    # Risque de mouvement (volatilité implicite Deribit) : toutes les 30 min.
+    move_risk_info = None
+    try:
+        from . import move_risk
+        move_risk_info = await move_risk.maybe_refresh(client._client, now_ms)
+    except Exception:
+        logger.exception("Erreur risque de mouvement")
+
     # Leaderboard distillé : au plus toutes les 2 h (fetch de ~39 Mo).
     # Placé après les alertes : un téléchargement lent ne doit jamais les retarder.
     leaderboard_info = None
@@ -277,6 +285,7 @@ async def _poll_with(client: HyperliquidClient) -> dict:
         "notified": notified,
         "telegram": telegram_info,
         "leaderboard": leaderboard_info,
+        "move_risk": move_risk_info,
         "track_record": track_info,
         "revenue": revenue_info,
         "scenarios": scenarios_info,

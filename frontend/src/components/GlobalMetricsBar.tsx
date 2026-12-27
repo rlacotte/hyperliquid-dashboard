@@ -1,8 +1,11 @@
+import { useState } from "react";
 import type { GlobalMetrics } from "../types";
 import { usePolling } from "../hooks/usePolling";
 import { api } from "../api";
 import { Sparkline } from "./Sparkline";
 import { fearGreedBgColor, fearGreedColor, fmtPct, fmtUsd, fmtUsdLarge } from "../format";
+import { isStale, pct0, riskLevel, RISK_LEVELS } from "../moveRisk";
+import { MoveRiskDetails } from "./MoveRiskDetails";
 
 interface MetricCardProps {
   icon: string;
@@ -10,11 +13,20 @@ interface MetricCardProps {
   children: React.ReactNode;
   sparklineValues?: number[];
   sparklineColor?: string;
+  /** Carte cliquable : ouvre un panneau de détail. */
+  onClick?: () => void;
+  active?: boolean;
 }
 
-function MetricCard({ icon, label, children, sparklineValues, sparklineColor }: MetricCardProps) {
+function MetricCard({ icon, label, children, sparklineValues, sparklineColor, onClick, active }: MetricCardProps) {
+  const Tag = onClick ? "button" : "div";
   return (
-    <div className="flex min-w-[124px] flex-1 flex-col gap-1 rounded-lg border border-bg-border bg-bg-panel p-2 sm:min-w-[140px] sm:p-3">
+    <Tag
+      {...(onClick ? { type: "button" as const, onClick, "aria-expanded": active } : {})}
+      className={`flex min-w-[124px] flex-1 flex-col gap-1 rounded-lg border bg-bg-panel p-2 text-left sm:min-w-[140px] sm:p-3 ${
+        active ? "border-gray-500" : "border-bg-border"
+      } ${onClick ? "cursor-pointer hover:border-gray-600" : ""}`}
+    >
       <div className="flex items-center gap-1.5 text-xs text-gray-500">
         <span>{icon}</span>
         <span className="truncate">{label}</span>
@@ -28,7 +40,7 @@ function MetricCard({ icon, label, children, sparklineValues, sparklineColor }: 
           </span>
         )}
       </div>
-    </div>
+    </Tag>
   );
 }
 
@@ -48,6 +60,7 @@ function Delta({ value, prev, suffix = "" }: { value: number; prev: number | nul
 
 export function GlobalMetricsBar() {
   const { data, error } = usePolling(() => api.globalMetrics(), 30000);
+  const [riskOpen, setRiskOpen] = useState(false);
 
   if (error && !data) {
     return (
@@ -60,7 +73,7 @@ export function GlobalMetricsBar() {
   if (!data) {
     return (
       <div className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto border-b border-bg-border bg-bg-panel px-3 py-2 md:px-4">
-        {Array.from({ length: 7 }).map((_, i) => (
+        {Array.from({ length: 8 }).map((_, i) => (
           <div key={i} className="h-16 min-w-[140px] flex-1 animate-pulse rounded-lg bg-bg-hover" />
         ))}
       </div>
@@ -71,8 +84,12 @@ export function GlobalMetricsBar() {
   const cg = data.coingecko;
   const total = data.hl_advance_count + data.hl_decline_count;
   const advancePct = total > 0 ? (data.hl_advance_count / total) * 100 : 50;
+  const risk = data.move_risk ?? null;
+  const btc = risk?.assets.BTC;
+  const level = btc ? RISK_LEVELS[riskLevel(btc.p_day, btc.base_day)] : null;
 
   return (
+    <>
     <div className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto border-b border-bg-border bg-bg-panel px-3 py-2 md:px-4">
       {/* Fear & Greed */}
       <MetricCard
@@ -97,6 +114,27 @@ export function GlobalMetricsBar() {
           </div>
         ) : (
           <span className="text-sm text-gray-600">N/A</span>
+        )}
+      </MetricCard>
+
+      {/* Risque de mouvement : probabilité d'une journée à ±5 % sur le BTC dans les 7 jours */}
+      <MetricCard
+        icon="🌪️"
+        label="Risque 7 jours"
+        onClick={btc ? () => setRiskOpen((o) => !o) : undefined}
+        active={riskOpen}
+      >
+        {btc && level && risk ? (
+          <div>
+            <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className={`text-lg font-semibold ${level.color}`}>{pct0(btc.p_day)}</span>
+              <span className={`text-[11px] ${level.color}`}>{level.label}</span>
+              {isStale(risk, Date.now()) && <span className="text-[10px] text-orange-400" title="Deribit ne répond plus">⚠</span>}
+            </div>
+            <div className="whitespace-nowrap text-[10px] text-gray-500">BTC : journée à ±5 % {riskOpen ? "▴" : "▾"}</div>
+          </div>
+        ) : (
+          <span className="text-sm text-gray-600">En calcul…</span>
         )}
       </MetricCard>
 
@@ -200,5 +238,7 @@ export function GlobalMetricsBar() {
         </div>
       </MetricCard>
     </div>
+    {riskOpen && risk && <MoveRiskDetails risk={risk} onClose={() => setRiskOpen(false)} />}
+    </>
   );
 }

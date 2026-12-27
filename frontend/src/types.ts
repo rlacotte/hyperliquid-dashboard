@@ -109,6 +109,8 @@ export interface GlobalMetrics {
   hl_advance_count: number;
   hl_decline_count: number;
   prev: Record<string, number | null>;
+  /** Absent des réponses antérieures au 27/12/2026 ; null tant que Deribit n'a pas répondu. */
+  move_risk?: import("./moveRisk").MoveRisk | null;
 }
 
 export interface HistoryPoint {

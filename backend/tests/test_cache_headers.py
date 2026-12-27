@@ -56,3 +56,12 @@ def test_une_erreur_n_est_pas_cachee(client):
     resp = client.get("/api/global-metrics/history")  # metric manquant -> 422
     assert resp.status_code == 422
     assert "s-maxage" not in resp.headers.get("cache-control", "")
+
+
+def test_recalcul_du_risque_de_mouvement_protege(monkeypatch):
+    from app import config
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(config, "CRON_SECRET", "s3cret")
+    assert TestClient(app).post("/api/move-risk/refresh").status_code == 401
