@@ -30,7 +30,7 @@ export function OrderDetail({ o, market }: { o: Order; market: Market | undefine
         <Fact label="Heure">{new Date(o.time).toLocaleTimeString("fr-FR")}</Fact>
       </div>
       <p className="leading-relaxed">
-        <Wallet a={o.taker} /> a {o.side === "B" ? "acheté aux" : "vendu aux"} {makers.length > 1 ? `${makers.length} comptes suivants` : "compte suivant"} :{" "}
+        <Wallet a={o.taker} /> a {o.side === "B" ? "acheté" : "vendu"} {makers.length > 1 ? `aux ${makers.length} comptes suivants` : "au compte suivant"} :{" "}
         {makers.slice(0, MAKERS).map((m, i) => (
           <span key={m}>
             {i > 0 && ", "}

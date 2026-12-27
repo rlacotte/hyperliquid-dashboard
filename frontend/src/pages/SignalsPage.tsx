@@ -42,7 +42,7 @@ export function SignalsPage() {
         )}
       </div>
 
-      <section className="max-w-5xl rounded-lg border border-bg-border bg-bg-panel p-4 text-xs leading-relaxed text-gray-400">
+      <section className="max-w-5xl shrink-0 rounded-lg border border-bg-border bg-bg-panel p-4 text-xs leading-relaxed text-gray-400">
         <p className="mb-1.5 text-sm text-gray-200">Ce qu'il s'est réellement passé après chaque alerte émise par ce dashboard.</p>
         <ul className="list-disc space-y-1 pl-5">
           <li>
@@ -86,7 +86,8 @@ export function SignalsPage() {
       ) : groups.length === 0 ? (
         <p className="text-sm text-gray-400">Le rattrapage de l'historique vient de commencer : les premiers résultats apparaissent au fil des cycles.</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-bg-border">
+        // shrink-0 : sans lui, ce cadre défilant se réduit à 2 px sur téléphone, et le tableau disparaît.
+        <div className="shrink-0 overflow-x-auto rounded-lg border border-bg-border">
           <table className="w-full text-sm">
             <thead className="bg-bg-panel text-xs text-gray-400">
               <tr>
