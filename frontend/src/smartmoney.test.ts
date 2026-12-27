@@ -55,7 +55,7 @@ describe("échelle de liquidations", () => {
     address: "0x",
     coin: "BTC",
     side,
-    notional,
+    size: 1, notional,
     entryPx: 100,
     liqPx,
     leverage: 5,

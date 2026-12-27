@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { hl, num, type Market } from "../hl/client";
 import type { Candle, ConfluenceScore, FundingPoint } from "../types";
 import { colorPct, fmtApr, fmtFunding, fmtPct, fmtUsd, fundingApr } from "../format";
@@ -6,12 +6,15 @@ import { PriceChart } from "./PriceChart";
 import { FundingChart } from "./FundingChart";
 import { ConfluenceGauge } from "./ConfluenceGauge";
 import { LivePrice } from "./LivePrice";
+import { DetailDialog } from "./Detail";
 
 interface Props {
   market: Market;
   livePx: number | undefined;
   confluence: ConfluenceScore | undefined;
   onClose: () => void;
+  /** Ce que la page d'où l'on vient dit de ce marché, en tête de fiche. */
+  context?: ReactNode;
 }
 
 type Interval = "5m" | "15m" | "1h" | "4h" | "1d";
@@ -23,19 +26,13 @@ type Interval = "5m" | "15m" | "1h" | "4h" | "1d";
  */
 const WINDOW_H: Record<Interval, number> = { "5m": 24, "15m": 72, "1h": 24 * 10, "4h": 24 * 45, "1d": 24 * 300 };
 
-export function AssetDetail({ market, livePx, confluence, onClose }: Props) {
+export function AssetDetail({ market, livePx, confluence, onClose, context }: Props) {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [funding, setFunding] = useState<FundingPoint[]>([]);
   const [interval, setInterval_] = useState<Interval>("1h");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const isPerp = market.kind !== "spot";
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,14 +59,11 @@ export function AssetDetail({ market, livePx, confluence, onClose }: Props) {
   const chg = market.prevDayPx > 0 ? (px - market.prevDayPx) / market.prevDayPx : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 sm:p-4" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-label={`Détail ${market.name}`}
-        className="flex h-full w-full max-w-4xl flex-col overflow-hidden border-bg-border bg-bg-panel sm:h-auto sm:max-h-[90vh] sm:rounded-xl sm:border"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="relative flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-bg-border p-4 pr-14">
+    <DetailDialog
+      label={market.name}
+      onClose={onClose}
+      header={
+        <>
           <h2 className="text-xl font-bold text-white">
             {market.name}
             {market.kind === "hip3" && (
@@ -102,16 +96,10 @@ export function AssetDetail({ market, livePx, confluence, onClose }: Props) {
               Vol <span className="text-gray-200">{fmtUsd(market.volume24h)}</span>
             </span>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Fermer"
-            className="absolute right-2 top-2.5 rounded-md px-3 py-1.5 text-lg text-gray-400 hover:bg-bg-hover hover:text-white"
-          >
-            ✕
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-6 overflow-auto p-3 sm:p-4">
+        </>
+      }
+    >
+          {context}
           {confluence && (
             <div>
               <h3 className="mb-2 text-sm font-medium text-gray-300">Score de confluence</h3>
@@ -151,8 +139,6 @@ export function AssetDetail({ market, livePx, confluence, onClose }: Props) {
               <FundingChart data={funding} />
             </div>
           )}
-        </div>
-      </div>
-    </div>
+    </DetailDialog>
   );
 }

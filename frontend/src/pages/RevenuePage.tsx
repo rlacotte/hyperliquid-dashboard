@@ -5,8 +5,10 @@ import { useHlPoll, useLiveMidsAll } from "../hl/hooks";
 import { usePolling } from "../hooks/usePolling";
 import { useNow } from "../hooks/useNow";
 import { colorPct, fmtAgo, fmtPct, fmtUsdLarge, fundingApr } from "../format";
-import { FACTOR_LABELS, MIN_ANNUAL_REVENUE, MIN_MCAP, pick, reasons, scoreAll, WEIGHTS, type Scored } from "../selection";
+import { exclusionReason, FACTOR_LABELS, MIN_ANNUAL_REVENUE, MIN_MCAP, pick, reasons, scoreAll, WEIGHTS, type Scored } from "../selection";
 import { InfoTip } from "../components/InfoTip";
+import { DetailDialog } from "../components/Detail";
+import { RevenueDetail } from "../components/details/RevenueDetail";
 import { AssetDetail } from "../components/AssetDetail";
 import {
   annualHolders,
@@ -70,7 +72,7 @@ export function RevenuePage() {
   const [sort, setSort] = useState<SortKey>("annual");
   const [asc, setAsc] = useState(false);
   const [q, setQ] = useState("");
-  const [selected, setSelected] = useState<Market | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const rows = data.data?.rows ?? [];
   const counts = useMemo(() => {
@@ -161,6 +163,8 @@ export function RevenuePage() {
     };
   }, [visible, measure]);
 
+  const perpOf = (row: RevenueRow): Market | undefined =>
+    row.listed === "perp" ? perpBySymbol.get(row.symbol) ?? perpBySymbol.get(`K${row.symbol}`) : undefined;
   const perpBySymbol = useMemo(() => new Map((perps.data ?? []).map((m) => [m.name.toUpperCase(), m])), [perps.data]);
 
   const toggleSort = (k: SortKey) => {
@@ -173,6 +177,28 @@ export function RevenuePage() {
 
   const basisLabel = basis === "30d" ? "30 j annualisés" : "12 mois";
   const per = measure === "revenue" ? "rev." : "dét.";
+
+  const renderDetail = (symbol: string): ReactNode => {
+    const v = views.find((x) => x.row.symbol === symbol);
+    if (!v) return null;
+    const context = (
+      <RevenueDetail
+        row={v.row}
+        scored={scored.find((x) => x.row.symbol === symbol)}
+        excluded={exclusionReason(v.row, v.row.listed === "perp" ? mids[symbol] : undefined)}
+        mcap={v.mcap}
+        fdv={v.fdv}
+      />
+    );
+    const market = perpOf(v.row);
+    const close = () => setSelected(null);
+    if (market) return <DetailWithLivePrice market={market} context={context} onClose={close} />;
+    return (
+      <DetailDialog label={symbol} onClose={close} header={<h2 className="text-xl font-bold text-white">{symbol} <span className="text-sm font-normal text-gray-500">{v.row.name}</span></h2>}>
+        {context}
+      </DetailDialog>
+    );
+  };
 
   return (
     <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 md:overflow-hidden md:p-4">
@@ -299,10 +325,7 @@ export function RevenuePage() {
         <ModelPicks
           picks={picks}
           eligible={scored.length}
-          onOpen={(symbol) => {
-            const m = perpBySymbol.get(symbol) ?? perpBySymbol.get(`K${symbol}`);
-            if (m) setSelected(m);
-          }}
+          onOpen={setSelected}
         />
       )}
 
@@ -389,12 +412,11 @@ export function RevenuePage() {
             </thead>
             <tbody>
               {visible.map((v) => {
-                const market = v.row.listed === "perp" ? perpBySymbol.get(v.row.symbol) ?? perpBySymbol.get(`K${v.row.symbol}`) : undefined;
                 return (
                   <tr
                     key={v.row.gecko_id}
-                    onClick={() => market && setSelected(market)}
-                    className={`border-t border-bg-border hover:bg-bg-hover ${market ? "cursor-pointer" : ""}`}
+                    onClick={() => setSelected(v.row.symbol)}
+                    className="cursor-pointer border-t border-bg-border hover:bg-bg-hover"
                   >
                     <td className="px-2 py-1.5 sm:px-3">
                       <div className="flex items-center gap-1.5">
@@ -456,14 +478,14 @@ export function RevenuePage() {
         </div>
       )}
 
-      {selected && <DetailWithLivePrice market={selected} onClose={() => setSelected(null)} />}
+      {selected && renderDetail(selected)}
     </main>
   );
 }
 
-function DetailWithLivePrice({ market, onClose }: { market: Market; onClose: () => void }) {
+function DetailWithLivePrice({ market, context, onClose }: { market: Market; context: ReactNode; onClose: () => void }) {
   const mids = useLiveMidsAll([market.dex]);
-  return <AssetDetail market={market} livePx={mids[market.id]} confluence={undefined} onClose={onClose} />;
+  return <AssetDetail market={market} livePx={mids[market.id]} confluence={undefined} context={context} onClose={onClose} />;
 }
 
 function Th({

@@ -9,6 +9,7 @@ import {
   impliedMedian,
   isLiquid,
   MAX_SPREAD,
+  priceAtSurvival,
   probAbove,
   quote,
   type Distribution,
@@ -17,6 +18,7 @@ import {
 } from "../outcomes";
 import { fmtPrice } from "../format";
 import { InfoTip } from "../components/InfoTip";
+import { Block, Fact } from "../components/Detail";
 import { LivePrice } from "../components/LivePrice";
 
 /** Carnets : une requête (poids 2) par cotation — rafraîchis toutes les 2 min. */
@@ -207,8 +209,36 @@ function LadderCard({ ladder, dist, price }: { ladder: Ladder; dist: Distributio
       </div>
 
       <details className="mt-3 text-xs text-gray-500">
-        <summary className="cursor-pointer hover:text-gray-300">Cotations par seuil</summary>
-        <table className="mt-2 w-full">
+        <summary className="cursor-pointer hover:text-gray-300">Fourchette, fortes variations et cotations</summary>
+        <div className="mb-3 mt-2 grid gap-4 sm:grid-cols-2">
+          <Block title="Où le prix devrait finir">
+            {([[0.5, "1 fois sur 2"], [0.8, "8 fois sur 10"]] as const).map(([share, label]) => {
+              const lo = priceAtSurvival(dist, 0.5 + share / 2);
+              const hi = priceAtSurvival(dist, 0.5 - share / 2);
+              return (
+                <Fact key={share} label={label}>
+                  {lo === null && hi === null ? "hors des seuils cotés" : `${lo === null ? `sous ${fmtPrice(k[0])}` : fmtPrice(lo)} – ${hi === null ? `au-dessus de ${fmtPrice(k[k.length - 1])}` : fmtPrice(hi)}`}
+                </Fact>
+              );
+            })}
+          </Block>
+          <Block title="Chances de finir loin du prix actuel">
+            {price === undefined
+              ? "Prix actuel inconnu."
+              : [0.02, 0.05, 0.1].map((m) => {
+                  const up = probAbove(dist, price * (1 + m));
+                  const above = probAbove(dist, price * (1 - m));
+                  const show = (p: number | null) => (p === null ? "—" : `${Math.round(p * 100)} %`);
+                  return (
+                    <Fact key={m} label={`Plus de ${m * 100} %`}>
+                      <span className="text-green-400">▲ {show(up)}</span> <span className="ml-2 text-red-400">▼ {show(above === null ? null : 1 - above)}</span>
+                    </Fact>
+                  );
+                })}
+          </Block>
+        </div>
+        <p className="mb-3">Tiret : ce niveau est hors des seuils cotés. Ces chances portent sur le prix à l'échéance, pas sur un passage en cours de route.</p>
+        <table className="w-full">
           <thead>
             <tr className="text-gray-600">
               <th className="text-left font-normal">Seuil</th>

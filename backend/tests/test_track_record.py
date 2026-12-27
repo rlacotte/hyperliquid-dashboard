@@ -496,3 +496,21 @@ def test_ancien_indice_hip3_reconstruit_sans_toucher_aux_cryptos(monkeypatch):
     assert reset == [("hip3", {"AAA": NOW // H})] and client.calls == ["xyz:T"]
     asyncio.run(tr.maybe_process(client, NOW + 2 * H))
     assert len(reset) == 1
+
+
+# --- Détail d'un signal -----------------------------------------------------------------
+def test_dispersion_et_mois_sur_la_meme_base_que_le_verdict():
+    idx = {"crypto": _index([0.0] * 24 * 80)}
+    rows = [row("volume", 0, 0.001 * i, coin=f"C{i}", ts=i * D, r24=0.01 * i, b24=0.5) for i in range(40)]      # janvier et février 1970
+    h = tr.aggregate(rows, idx)[0]["horizons"]
+    assert [m[:2] for m in h["24h"]["months"]] == [["1970-01", 31], ["1970-02", 9]]
+    assert h["24h"]["months"][0][2] == pytest.approx(0.15)                           # face aux autres marchés, pas au BTC
+    assert h["24h"]["spread"] == [0.02, 0.1, 0.3, 0.38]
+    assert h["1h"]["spread"][0] == pytest.approx(0.002)                              # sans témoin : face à la référence
+
+
+def test_les_seuils_publies_sont_ceux_du_moteur(monkeypatch):
+    monkeypatch.setattr(tr.config, "PRICE_PCT_THRESHOLD_WARN", 0.07)
+    r = tr.alert_rules()
+    assert r["price_change"]["warn"] == 0.07 and r["price_change"]["window_min"] == tr.config.PRICE_LOOKBACK_MIN
+    assert set(r) == {"price_change", "open_interest", "volume", "funding_rate", "confluence"}

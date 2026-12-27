@@ -70,6 +70,8 @@ export interface TrackedPosition {
   address: string;
   coin: string;
   side: "long" | "short";
+  /** Taille en unités du coin, toujours positive. */
+  size: number;
   notional: number;
   entryPx: number;
   liqPx: number | null;
@@ -86,6 +88,7 @@ export function extractPositions(states: { address: string; state: Clearinghouse
         address,
         coin: p.coin,
         side: szi > 0 ? "long" : "short",
+        size: Math.abs(szi),
         notional: Math.abs(num(p.positionValue)),
         entryPx: num(p.entryPx),
         liqPx: p.liquidationPx === null ? null : num(p.liquidationPx),
@@ -175,3 +178,47 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
 }
+
+// --- Détail ----------------------------------------------------------------------------
+
+export interface PositionLine extends TrackedPosition {
+  /** Gain (+) ou perte (−) depuis l'entrée, en fraction, du point de vue du trader. */
+  gain: number | null;
+  /** Distance du prix actuel à la liquidation, en fraction. */
+  liqDistance: number | null;
+}
+
+/** Positions d'un coin, des plus grosses aux plus petites, situées par rapport au prix. */
+export function positionLines(positions: TrackedPosition[], price: number | undefined): PositionLine[] {
+  return [...positions]
+    .sort((a, b) => b.notional - a.notional)
+    .map((p) => ({
+      ...p,
+      gain: price && p.entryPx > 0 ? (price / p.entryPx - 1) * (p.side === "long" ? 1 : -1) : null,
+      liqDistance: price && p.liqPx !== null && p.liqPx > 0 ? Math.abs(p.liqPx / price - 1) : null,
+    }));
+}
+
+/** Prix d'entrée moyen d'un camp, pondéré par la taille. */
+export function averageEntry(positions: TrackedPosition[], side: "long" | "short"): number | null {
+  let size = 0;
+  let cost = 0;
+  for (const p of positions) {
+    if (p.side !== side) continue;
+    size += p.size;
+    cost += p.size * p.entryPx;
+  }
+  return size > 0 ? cost / size : null;
+}
+
+/** Positions dont le prix de liquidation tombe dans un palier. */
+export function inBucket(positions: TrackedPosition[], price: number, b: Pick<LiqBucket, "fromPct" | "toPct">): TrackedPosition[] {
+  return positions.filter((p) => {
+    if (p.liqPx === null || p.liqPx <= 0 || price <= 0) return false;
+    const rel = p.liqPx / price - 1;
+    return rel >= b.fromPct && rel < b.toPct;
+  });
+}
+
+/** Combien de fois le capital a tourné en 30 jours : ce qui sépare un teneur de marché d'un trader. */
+export const turnover = (r: LeaderRow): number | null => (r.av > 0 ? r.vm / r.av : null);

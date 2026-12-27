@@ -167,14 +167,17 @@ export function probAbove(d: Distribution, price: number): number | null {
   return s[s.length - 1];
 }
 
-/** Prix tel que S = 0,5 (médiane implicite) ; null si la plage ne l'encadre pas. */
-export function impliedMedian(d: Distribution): number | null {
+/** Prix que le marché donne une probabilité `p` de dépasser ; null si la plage cotée ne l'encadre pas. */
+export function priceAtSurvival(d: Distribution, p: number): number | null {
   const { thresholds: k, survival: s } = d;
   for (let i = 0; i < k.length - 1; i++) {
-    if (s[i] >= 0.5 && s[i + 1] <= 0.5) {
+    if (s[i] >= p && s[i + 1] <= p) {
       if (s[i] === s[i + 1]) return (k[i] + k[i + 1]) / 2;
-      return k[i] + ((s[i] - 0.5) / (s[i] - s[i + 1])) * (k[i + 1] - k[i]);
+      return k[i] + ((s[i] - p) / (s[i] - s[i + 1])) * (k[i + 1] - k[i]);
     }
   }
   return null;
 }
+
+/** Autant de chances de finir au-dessus qu'en dessous. */
+export const impliedMedian = (d: Distribution): number | null => priceAtSurvival(d, 0.5);

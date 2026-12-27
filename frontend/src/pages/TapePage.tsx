@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { hl, type Market, type Trade } from "../hl/client";
 import { useHlPoll } from "../hl/hooks";
 import { wsManager } from "../hl/ws";
-import { NetFlow, OrderBuilder, type Order } from "../tape";
+import { NetFlow, OrderBuilder, topTakers, type Flow, type Order } from "../tape";
 import { href } from "../router";
 import { shortAddr } from "../wallet";
 import { colorPct, fmtApr, fmtPct, fmtPrice, fmtUsd, fmtUsdSigned, fundingApr } from "../format";
 import { InfoTip } from "../components/InfoTip";
+import { Chevron, DetailRow, rowToggle } from "../components/Detail";
+import { FlowDetail, OrderDetail } from "../components/details/TapeDetail";
 
 const THRESHOLDS = [10_000, 50_000, 100_000, 250_000, 1_000_000];
 /** Marchés écoutés : sous ce volume quotidien, les gros ordres sont rarissimes. */
@@ -23,7 +25,8 @@ export function TapePage() {
   const [q, setQ] = useState("");
   const [view, setView] = useState<"orders" | "flows">("orders");
   const [orders, setOrders] = useState<Order[]>([]);
-  const [flows, setFlows] = useState<{ coin: string; net: number; gross: number }[]>([]);
+  const [flows, setFlows] = useState<Flow[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
 
   const byId = useMemo(() => new Map((markets.data ?? []).map((m) => [m.id, m])), [markets.data]);
   const coins = useMemo(
@@ -156,7 +159,7 @@ export function TapePage() {
             </thead>
             <tbody>
               {visible.map((o) => (
-                <OrderRow key={o.key} order={o} market={byId.get(o.coin)} />
+                <OrderRow key={o.key} order={o} market={byId.get(o.coin)} open={open === o.key} onToggle={() => setOpen((k) => (k === o.key ? null : o.key))} />
               ))}
               {visible.length === 0 && (
                 <tr>
@@ -171,23 +174,25 @@ export function TapePage() {
       </div>
 
       <aside className={`min-h-0 flex-col gap-3 overflow-auto xl:flex xl:w-72 xl:flex-none xl:shrink-0 ${view === "flows" ? "flex flex-1" : "hidden"}`}>
-        <FlowPanel title="Pression acheteuse" items={inflows} byId={byId} />
-        <FlowPanel title="Pression vendeuse" items={outflows} byId={byId} />
+        <FlowPanel title="Pression acheteuse" items={inflows} byId={byId} orders={orders} />
+        <FlowPanel title="Pression vendeuse" items={outflows} byId={byId} orders={orders} />
       </aside>
     </main>
   );
 }
 
-function OrderRow({ order: o, market }: { order: Order; market: Market | undefined }) {
+function OrderRow({ order: o, market, open, onToggle }: { order: Order; market: Market | undefined; open: boolean; onToggle: () => void }) {
   const buy = o.side === "B";
   const name = market?.name ?? o.coin;
   const single = o.makers.size === 1 ? [...o.makers][0] : null;
   return (
-    <tr className={`border-t border-bg-border ${buy ? "flash-up" : "flash-down"}`}>
+    <>
+    <tr onClick={rowToggle(onToggle)} className={`cursor-pointer border-t border-bg-border hover:bg-bg-hover ${buy ? "flash-up" : "flash-down"}`}>
       <td className="hidden sm:table-cell whitespace-nowrap px-3 py-1.5 text-xs tabular-nums text-gray-500">
         {new Date(o.time).toLocaleTimeString("fr-FR", { hour12: false })}
       </td>
       <td className="whitespace-nowrap px-3 py-1.5">
+        <Chevron open={open} label={`ordre ${name}`} />
         <span className="font-medium text-white">{name}</span>
         {market?.kind === "hip3" && <span className="ml-1.5 rounded bg-purple-500/15 px-1 py-px text-[10px] uppercase text-purple-300">{market.dex}</span>}
       </td>
@@ -225,6 +230,12 @@ function OrderRow({ order: o, market }: { order: Order; market: Market | undefin
         )}
       </td>
     </tr>
+    {open && (
+      <DetailRow colSpan={8}>
+        <OrderDetail o={o} market={market} />
+      </DetailRow>
+    )}
+    </>
   );
 }
 
@@ -232,11 +243,14 @@ function FlowPanel({
   title,
   items,
   byId,
+  orders,
 }: {
   title: string;
-  items: { coin: string; net: number; gross: number }[];
+  items: Flow[];
   byId: Map<string, Market>;
+  orders: Order[];
 }) {
+  const [open, setOpen] = useState<string | null>(null);
   return (
     <section className="rounded-lg border border-bg-border bg-bg-panel p-3">
       <h3 className="mb-2 flex items-center text-sm font-medium text-gray-300">
@@ -254,9 +268,10 @@ function FlowPanel({
             const m = byId.get(f.coin);
             const imbalance = f.net / f.gross;
             return (
-              <li key={f.coin} className="text-xs">
+              <li key={f.coin} onClick={rowToggle(() => setOpen((o) => (o === f.coin ? null : f.coin)))} className="cursor-pointer text-xs">
                 <div className="flex items-baseline justify-between">
                   <span className="font-medium text-gray-200">
+                    <Chevron open={open === f.coin} label={m?.name ?? f.coin} />
                     {m?.name ?? f.coin}
                     {m?.kind === "hip3" && <span className="ml-1 text-[9px] uppercase text-purple-300">{m.dex}</span>}
                   </span>
@@ -268,6 +283,7 @@ function FlowPanel({
                   </div>
                   <span className="w-9 text-right tabular-nums text-gray-500">{Math.round(Math.abs(imbalance) * 100)} %</span>
                 </div>
+                {open === f.coin && <FlowDetail f={f} takers={topTakers(orders, f.coin, Date.now() - FLOW_WINDOW_MS)} minUsd={KEEP_MIN_USD} />}
               </li>
             );
           })}

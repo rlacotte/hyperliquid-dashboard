@@ -148,3 +148,14 @@ export function reasons(s: Scored, side: "buy" | "sell", n = 3): Factor[] {
     .sort((a, b) => (b.contribution - a.contribution) * sign)
     .slice(0, n);
 }
+
+/** Pourquoi un token n'a pas de score ; null s'il entre dans le périmètre. */
+export function exclusionReason(row: RevenueRow, livePx: number | undefined): string | null {
+  if (row.listed !== "perp") return "coté en spot seulement sur Hyperliquid : pas de funding, et pas de vente à découvert possible";
+  if (EXCLUDED_TABS.includes(row.tab)) return "les blockchains L1 et L2 se valorisent sur d'autres ressorts que leurs frais (réserve de valeur, staking)";
+  const { mcap } = liveValuation(row, livePx);
+  if (mcap === null) return "capitalisation inconnue";
+  if (mcap < MIN_MCAP) return `capitalisation sous ${MIN_MCAP / 1e6} M$ : marché trop étroit`;
+  if ((row.rev_30d * 365) / 30 < MIN_ANNUAL_REVENUE) return `moins de ${MIN_ANNUAL_REVENUE / 1e6} M$ de revenus par an : un multiple n'aurait pas de sens`;
+  return null;
+}

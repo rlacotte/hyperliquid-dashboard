@@ -537,3 +537,52 @@ export function band(past: PastResult[], R: number, announced: number, H: number
     thin: effective < THIN_BELOW || effective / H < THIN_EPISODES,
   };
 }
+
+// --- Détail d'un token -------------------------------------------------------------------
+export interface TokenHistory {
+  /** Périodes passées mesurées (elles se recouvrent). */
+  windows: number;
+  /** Équivalent en périodes sans recouvrement. */
+  independent: number;
+  /** Écart entre réalisé et prévu (rendement simple) : centiles 10, 50 et 90. */
+  error: { p10: number; p50: number; p90: number };
+  /** Part des périodes où le token a fini du côté prévu (hausse ou baisse). */
+  rightSide: number;
+}
+
+/**
+ * La méthode rejouée sur CE token, BTC supposé connu : de combien s'est-elle
+ * trompée ? Même calibration qu'aujourd'hui, donc estimée sur les mêmes périodes :
+ * l'erreur réelle à venir est plutôt un peu plus grande.
+ */
+export function tokenHistory(m: Matrix, panel: PastWindow[], cal: Calibration, H: number, coin: string): TokenHistory | null {
+  const i = m.names.indexOf(coin);
+  const err: number[] = [];
+  let right = 0;
+  let first = -1;
+  let last = -1;
+  for (const w of panel) {
+    const k = w.idx.indexOf(i);
+    if (k < 0) continue;
+    const { betaAdj, driftAdj } = adjust(w.beta[k], w.drift[k], mean(w.beta), mean(w.drift), cal);
+    const mu = driftAdj * H + betaAdj * w.R;
+    err.push(w.real[k] - mu);
+    if (mu > 0 === w.real[k] > 0) right++;
+    if (first < 0) first = w.s;
+    last = w.s;
+  }
+  if (err.length === 0) return null;
+  const flat = err.map(() => 1);
+  const q = (p: number) => toPct(weightedQuantile(err, flat, p));
+  return {
+    windows: err.length,
+    independent: Math.max(1, Math.floor((last - first + H) / H)),
+    error: { p10: q(0.1), p50: q(0.5), p90: q(0.9) },
+    rightSide: right / err.length,
+  };
+}
+
+/** D'où vient la prévision : ce que doit le token au BTC, et ce qu'il fait sans lui. */
+export function tokenParts(t: Token, R: number, H: number): { fromBtc: number; fromDrift: number; total: number } {
+  return { fromBtc: toPct(t.betaAdj * R), fromDrift: toPct(t.driftAdj * H), total: toPct(expectedLog(t, R, H)) };
+}

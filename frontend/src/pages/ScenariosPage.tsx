@@ -5,6 +5,8 @@ import { useHlPoll, useLiveMidsAll } from "../hl/hooks";
 import { usePolling } from "../hooks/usePolling";
 import { fmtUsdLarge, fundingApr } from "../format";
 import { InfoTip } from "../components/InfoTip";
+import { DetailDialog } from "../components/Detail";
+import { ScenarioDetail } from "../components/details/ScenarioDetail";
 import { AssetDetail } from "../components/AssetDetail";
 import {
   backtest,
@@ -24,6 +26,7 @@ import {
   summarize,
   toLog,
   toPct,
+  tokenHistory,
   weightedQuantile,
   type Band,
   type Leg,
@@ -71,7 +74,7 @@ export function ScenariosPage() {
   const [n, setN] = useState(5);
   const [minUsd, setMinUsd] = useState(1e6);
   const [allowBtc, setAllowBtc] = useState(true);
-  const [selected, setSelected] = useState<Market | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const range = RANGE[H];
   const pct = Math.max(range.min, Math.min(range.max, btcPct));
@@ -150,6 +153,30 @@ export function ScenariosPage() {
     () => (model ? model.tokens.map((t) => ({ t, ret: toPct(expectedLog(t, R, H)) })).sort((a, b) => b.ret - a.ret) : []),
     [model, R, H]
   );
+
+  const renderDetail = (coin: string): ReactNode => {
+    const t = model?.tokens.find((x) => x.coin === coin);
+    if (!matrix || !model || !t) return null;
+    const context = (
+      <ScenarioDetail
+        t={t}
+        model={model}
+        R={R}
+        H={H}
+        horizonLabel={horizonLabel}
+        history={t.isBtc ? null : tokenHistory(matrix, panel, cal, H, coin)}
+        steps={[-40, -20, 0, 20, 50].filter((s) => s >= range.min && s <= range.max)}
+      />
+    );
+    const market = perpByName.get(coin);
+    const close = () => setSelected(null);
+    if (market) return <DetailWithLivePrice market={market} context={context} onClose={close} />;
+    return (
+      <DetailDialog label={coin} onClose={close} header={<h2 className="text-xl font-bold text-white">{coin}</h2>}>
+        {context}
+      </DetailDialog>
+    );
+  };
 
   return (
     <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-3 md:p-4">
@@ -233,8 +260,8 @@ export function ScenariosPage() {
               </span>
             </h2>
             <div className="grid gap-3 md:grid-cols-2">
-              <LegCard title="Achat" share={longShare} legs={portfolio.longs} side="long" onOpen={(c) => setSelected(perpByName.get(c) ?? null)} />
-              <LegCard title="Vente à découvert" share={1 - longShare} legs={portfolio.shorts} side="short" onOpen={(c) => setSelected(perpByName.get(c) ?? null)} />
+              <LegCard title="Achat" share={longShare} legs={portfolio.longs} side="long" onOpen={setSelected} />
+              <LegCard title="Vente à découvert" share={1 - longShare} legs={portfolio.shorts} side="short" onOpen={setSelected} />
             </div>
             <Outcome result={result} announced={portfolio.announced} carry={carry} horizonLabel={horizonLabel} />
           </section>
@@ -309,7 +336,7 @@ export function ScenariosPage() {
               </thead>
               <tbody>
                 {ranked.map(({ t, ret }) => (
-                  <TokenRow key={t.coin} t={t} ret={ret} side={inPortfolio.get(t.coin)} onOpen={() => setSelected(perpByName.get(t.coin) ?? null)} />
+                  <TokenRow key={t.coin} t={t} ret={ret} side={inPortfolio.get(t.coin)} onOpen={() => setSelected(t.coin)} />
                 ))}
               </tbody>
             </table>
@@ -353,14 +380,14 @@ export function ScenariosPage() {
         </>
       )}
 
-      {selected && <DetailWithLivePrice market={selected} onClose={() => setSelected(null)} />}
+      {selected && renderDetail(selected)}
     </main>
   );
 }
 
-function DetailWithLivePrice({ market, onClose }: { market: Market; onClose: () => void }) {
+function DetailWithLivePrice({ market, context, onClose }: { market: Market; context: ReactNode; onClose: () => void }) {
   const mids = useLiveMidsAll([market.dex]);
-  return <AssetDetail market={market} livePx={mids[market.id]} confluence={undefined} onClose={onClose} />;
+  return <AssetDetail market={market} livePx={mids[market.id]} confluence={undefined} context={context} onClose={onClose} />;
 }
 
 // --- Résultat attendu -------------------------------------------------------------------

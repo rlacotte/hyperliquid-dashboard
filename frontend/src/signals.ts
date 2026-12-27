@@ -37,6 +37,19 @@ export interface HorizonStats {
   diff?: number;
   diff_median?: number;
   diff_ci?: [number, number] | null;
+  /** Centiles 5, 25, 75 et 95 des épisodes, sur la même base que le verdict. */
+  spread?: [number, number, number, number];
+  /** [mois « 2026-11 », épisodes, écart moyen]. */
+  months?: [string, number, number][];
+}
+
+/** Seuils de déclenchement en vigueur côté serveur. */
+export interface AlertRule {
+  warn: number;
+  crit: number;
+  window_min?: number;
+  baseline_min?: number;
+  min_criteria?: number;
 }
 
 export type Segment = "crypto" | "hip3";
@@ -66,6 +79,7 @@ export interface TrackRecord {
   ts?: number;
   /** Divisions d'actions écartées : {marché: [horodatages]}. */
   splits?: Record<string, number[]>;
+  rules?: Record<string, AlertRule>;
 }
 
 /** Même règle que le backend (signal_sign) : sens de l'alerte. */
@@ -156,4 +170,36 @@ export function verdict(h: HorizonStats | undefined, coins: number, benchmark: s
   const better = mean > 0;
   const lead = ref ? `${better ? "Mieux" : "Moins bien"} que ${ref}` : better ? "Monte" : "Baisse";
   return { tone: better ? "positive" : "negative", text: `${lead} : ${range}${note}`, significant };
+}
+
+const plain = (x: number, digits = 0) => `${(x * 100).toFixed(digits).replace(".", ",")} %`;
+
+/** Ce qui déclenche ce signal, en clair. null si le serveur n'a pas publié ses seuils. */
+export function triggerText(criterion: string, sign: number, rules: Record<string, AlertRule> | undefined): string | null {
+  const r = rules?.[criterion];
+  if (!r) return null;
+  const up = sign > 0;
+  switch (criterion) {
+    case "price_change":
+      return `Le prix ${up ? "monte" : "baisse"} d'au moins ${plain(r.warn)} en ${r.window_min} min. Critique à partir de ${plain(r.crit)}.`;
+    case "open_interest":
+      return `L'open interest ${up ? "augmente" : "diminue"} d'au moins ${plain(r.warn)} en ${r.window_min} min : des positions ${up ? "s'ouvrent" : "se ferment"} en masse. Critique à partir de ${plain(r.crit)}.`;
+    case "volume":
+      return `Le rythme des échanges sur ${r.window_min} min atteint ${r.warn} fois celui des ${r.baseline_min} dernières minutes. Critique à partir de ${r.crit} fois.`;
+    case "funding_rate":
+      return `Le funding ${up ? "dépasse +" : "passe sous −"}${plain(r.warn, 2)} par heure : les ${up ? "acheteurs (longs)" : "vendeurs (shorts)"} paient cher pour garder leur position. Critique à partir de ${plain(r.crit, 2)}.`;
+    case "confluence":
+      return `Au moins ${r.min_criteria} critères sur 4 (prix, open interest, volume, funding) s'activent ensemble, et le croisement du prix et de l'open interest donne un régime ${up ? "haussier" : "baissier"} avec un score d'au moins ${r.warn} sur 10. Critique à partir de ${r.crit}.`;
+    default:
+      return null;
+  }
+}
+
+/** Écart retenu pour le verdict : face aux autres marchés s'il existe, sinon face à la référence. */
+export function basis(h: HorizonStats): { mean: number; ci: [number, number] | null; n: number; days: number; median: number | null; peers: boolean } | null {
+  if (h.diff !== undefined && (h.matched_n ?? 0) > 0) {
+    return { mean: h.diff, ci: h.diff_ci ?? null, n: h.matched_n!, days: h.matched_days ?? 0, median: h.diff_median ?? null, peers: true };
+  }
+  if (h.mean_vs_btc == null || !h.n_vs_btc) return null;
+  return { mean: h.mean_vs_btc, ci: h.excess_ci ?? null, n: h.n_vs_btc, days: h.n_days ?? 0, median: null, peers: false };
 }

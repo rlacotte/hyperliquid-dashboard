@@ -77,6 +77,14 @@ export class OrderBuilder {
   }
 }
 
+export interface Flow {
+  coin: string;
+  /** Achats initiés moins ventes initiées, en dollars. */
+  net: number;
+  gross: number;
+  trades: number;
+}
+
 /**
  * Flux net agressif par coin sur une fenêtre glissante : volume initié à
  * l'achat moins volume initié à la vente. Un flux net très positif signifie que
@@ -98,8 +106,8 @@ export class NetFlow {
     }
   }
 
-  snapshot(now: number): { coin: string; net: number; gross: number }[] {
-    const out: { coin: string; net: number; gross: number }[] = [];
+  snapshot(now: number): Flow[] {
+    const out: Flow[] = [];
     for (const [coin, list] of this.buckets) {
       // Les trades arrivent dans l'ordre : on purge par la tête.
       let i = 0;
@@ -115,8 +123,30 @@ export class NetFlow {
         net += p.v;
         gross += Math.abs(p.v);
       }
-      out.push({ coin, net, gross });
+      out.push({ coin, net, gross, trades: list.length });
     }
     return out;
   }
+}
+
+export interface TakerSum {
+  taker: string;
+  /** Achats moins ventes, en dollars. */
+  net: number;
+  gross: number;
+  orders: number;
+}
+
+/** Qui pousse le prix d'un coin : initiateurs classés par volume, depuis `since`. */
+export function topTakers(orders: Order[], coin: string, since: number, n = 5): TakerSum[] {
+  const by = new Map<string, TakerSum>();
+  for (const o of orders) {
+    if (o.coin !== coin || o.time < since) continue;
+    let s = by.get(o.taker);
+    if (!s) by.set(o.taker, (s = { taker: o.taker, net: 0, gross: 0, orders: 0 }));
+    s.net += o.side === "B" ? o.notional : -o.notional;
+    s.gross += o.notional;
+    s.orders += 1;
+  }
+  return [...by.values()].sort((a, b) => b.gross - a.gross).slice(0, n);
 }

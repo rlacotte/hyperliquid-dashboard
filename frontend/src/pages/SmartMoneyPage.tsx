@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { hl, type ClearinghouseState } from "../hl/client";
 import { useLiveMidsAll } from "../hl/hooks";
@@ -9,6 +9,7 @@ import {
   aggregateBias,
   edgeBp,
   extractPositions,
+  inBucket,
   liquidationLadder,
   mapLimit,
   PROFILES,
@@ -18,6 +19,8 @@ import {
 } from "../smartmoney";
 import { colorPct, fmtPct, fmtPrice, fmtUsd, fmtUsdSigned } from "../format";
 import { InfoTip } from "../components/InfoTip";
+import { Chevron, DetailRow, rowToggle } from "../components/Detail";
+import { CoinPositions, PositionList, TraderDetail } from "../components/details/SmartMoneyDetail";
 
 type Tab = "ranking" | "positioning" | "liquidations";
 type Win = "week" | "month" | "all";
@@ -99,6 +102,7 @@ function RankingTab({ rows, snapshots }: { rows: LeaderRow[]; snapshots: { days:
   const [sort, setSort] = useState<SortKey>("pnl");
   const [limit, setLimit] = useState(100);
   const [showMethod, setShowMethod] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
 
   const counts = useMemo(() => {
     const c = Object.fromEntries(Object.keys(PROFILES).map((p) => [p, 0])) as Record<Profile, number>;
@@ -222,9 +226,11 @@ function RankingTab({ rows, snapshots }: { rows: LeaderRow[]; snapshots: { days:
               const roi = r[f.roi] as number;
               const edge = edgeBp(r);
               return (
-                <tr key={r.a} className="border-t border-bg-border hover:bg-bg-hover">
+                <Fragment key={r.a}>
+                <tr onClick={rowToggle(() => setOpen((o) => (o === r.a ? null : r.a)))} className="cursor-pointer border-t border-bg-border hover:bg-bg-hover">
                   <td className="hidden sm:table-cell px-3 py-1.5 text-right text-xs tabular-nums text-gray-600">{i + 1}</td>
-                  <td className="px-3 py-1.5">
+                  <td className="whitespace-nowrap px-3 py-1.5">
+                    <Chevron open={open === r.a} label={r.n ?? shortAddr(r.a)} />
                     <a href={href("wallet", r.a)} className="text-blue-300 hover:text-blue-200 hover:underline">
                       {r.n ? <span className="font-medium">{r.n}</span> : <span className="font-mono text-xs">{shortAddr(r.a)}</span>}
                     </a>
@@ -249,6 +255,12 @@ function RankingTab({ rows, snapshots }: { rows: LeaderRow[]; snapshots: { days:
                     </div>
                   </td>
                 </tr>
+                {open === r.a && (
+                  <DetailRow colSpan={9}>
+                    <TraderDetail r={r} />
+                  </DetailRow>
+                )}
+                </Fragment>
               );
             })}
           </tbody>
@@ -338,6 +350,7 @@ function CohortTabs({ tab, cohort }: { tab: Tab; cohort: LeaderRow[] }) {
 function PositioningTab({ positions, mids, caption }: { positions: TrackedPosition[]; mids: Record<string, number>; caption: ReactNode }) {
   const bias = useMemo(() => aggregateBias(positions), [positions]);
   const maxGross = Math.max(1, ...bias.map((b) => b.longUsd + b.shortUsd));
+  const [open, setOpen] = useState<string | null>(null);
 
   return (
     <div className="flex flex-col md:min-h-0 md:flex-1">
@@ -364,8 +377,12 @@ function PositioningTab({ positions, mids, caption }: { positions: TrackedPositi
             {bias.map((b) => {
               const gross = b.longUsd + b.shortUsd;
               return (
-                <tr key={b.coin} className="border-t border-bg-border">
-                  <td className="px-3 py-1.5 font-medium text-white">{b.coin}</td>
+                <Fragment key={b.coin}>
+                <tr onClick={rowToggle(() => setOpen((o) => (o === b.coin ? null : b.coin)))} className="cursor-pointer border-t border-bg-border hover:bg-bg-hover">
+                  <td className="whitespace-nowrap px-3 py-1.5 font-medium text-white">
+                    <Chevron open={open === b.coin} label={b.coin} />
+                    {b.coin}
+                  </td>
                   <td className="hidden sm:table-cell px-3 py-1.5 text-right tabular-nums text-gray-400">{mids[b.coin] ? fmtPrice(mids[b.coin]) : "—"}</td>
                   <td className="hidden sm:table-cell px-3 py-1.5 text-right tabular-nums text-green-400">
                     {fmtUsd(b.longUsd)} <span className="text-[10px] text-gray-600">{b.longTraders}</span>
@@ -384,6 +401,12 @@ function PositioningTab({ positions, mids, caption }: { positions: TrackedPositi
                     {Math.round(b.bias * 100)} %
                   </td>
                 </tr>
+                {open === b.coin && (
+                  <DetailRow colSpan={6}>
+                    <CoinPositions coin={b.coin} positions={positions.filter((p) => p.coin === b.coin)} price={mids[b.coin]} />
+                  </DetailRow>
+                )}
+                </Fragment>
               );
             })}
           </tbody>
@@ -407,6 +430,8 @@ function LiquidationsTab({ positions, mids, caption }: { positions: TrackedPosit
   const rowsTopDown = [...ladder].reverse();
   const totalLong = ladder.reduce((s, b) => s + b.longUsd, 0);
   const totalShort = ladder.reduce((s, b) => s + b.shortUsd, 0);
+  /** Borne basse du palier ouvert. */
+  const [open, setOpen] = useState<number | null>(null);
 
   return (
     <div className="flex flex-col md:min-h-0 md:flex-1">
@@ -439,7 +464,12 @@ function LiquidationsTab({ positions, mids, caption }: { positions: TrackedPosit
               const mid = (b.fromPct + b.toPct) / 2;
               const atPrice = b.fromPct < 0 && b.toPct > 0;
               return (
-                <div key={b.fromPct} className={`flex items-center gap-2 ${atPrice ? "border-y border-blue-500/40" : ""}`}>
+                <Fragment key={b.fromPct}>
+                <div
+                  onClick={b.count > 0 ? rowToggle(() => setOpen((o) => (o === b.fromPct ? null : b.fromPct))) : undefined}
+                  className={`flex items-center gap-2 ${atPrice ? "border-y border-blue-500/40" : ""} ${b.count > 0 ? "cursor-pointer hover:bg-bg-hover" : ""}`}
+                >
+                  <span className="w-3 shrink-0">{b.count > 0 && <Chevron open={open === b.fromPct} label={`palier ${(mid * 100).toFixed(0)} %`} />}</span>
                   <span className="w-16 text-right tabular-nums text-gray-600">{fmtPrice(price * (1 + mid))}</span>
                   <span className={`w-12 text-right tabular-nums ${mid > 0 ? "text-green-600" : "text-red-600"}`}>
                     {mid > 0 ? "+" : ""}
@@ -451,6 +481,12 @@ function LiquidationsTab({ positions, mids, caption }: { positions: TrackedPosit
                   </div>
                   <span className="w-20 text-right tabular-nums text-gray-500">{b.longUsd + b.shortUsd > 0 ? fmtUsd(b.longUsd + b.shortUsd) : ""}</span>
                 </div>
+                {open === b.fromPct && (
+                  <div data-detail className="bg-bg-base p-3 font-sans text-xs text-gray-400">
+                    <PositionList positions={inBucket(positions.filter((p) => p.coin === selected), price, b)} price={price} />
+                  </div>
+                )}
+                </Fragment>
               );
             })}
           </div>

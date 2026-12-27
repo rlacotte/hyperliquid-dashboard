@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { hl, num, type Fill, type PortfolioWindow } from "../hl/client";
 import { useHlPoll, useLiveMidsAll } from "../hl/hooks";
 import { navigate, href } from "../router";
@@ -15,6 +15,8 @@ import { describe as describeAction } from "../walletActivity";
 import { colorPct, fmtAgo, fmtPct, fmtPrice, fmtUsd, fmtUsdSigned } from "../format";
 import { AreaChart } from "../components/AreaChart";
 import { InfoTip } from "../components/InfoTip";
+import { Chevron, DetailRow, rowToggle } from "../components/Detail";
+import { PositionDetail, WalletStatDetail, type DexMargin, type WalletStat } from "../components/details/WalletDetail";
 import { TelegramLink } from "../components/TelegramLink";
 import { LivePrice } from "../components/LivePrice";
 
@@ -171,6 +173,15 @@ function WalletView({ address, watched, onToggleWatch }: { address: string; watc
 
   const windows = useMemo(() => new Map(portfolio.data ?? []), [portfolio.data]);
 
+  const [open, setOpen] = useState<WalletStat | null>(null);
+  const stat = (id: WalletStat) => ({ active: open === id, onClick: () => setOpen((o) => (o === id ? null : id)) });
+  const dexMargins: DexMargin[] = (states.data ?? []).map(({ dex, state }) => ({
+    dex,
+    value: num(state.marginSummary.accountValue),
+    used: num(state.marginSummary.totalMarginUsed),
+    withdrawable: num(state.withdrawable),
+  }));
+
   const perpMargin = (states.data ?? []).reduce((s, { state }) => s + num(state.marginSummary.accountValue), 0);
   const withdrawable = (states.data ?? []).reduce((s, { state }) => s + num(state.withdrawable), 0);
   const exposure = positions.reduce((s, p) => s + p.notional, 0);
@@ -224,17 +235,19 @@ function WalletView({ address, watched, onToggleWatch }: { address: string; watc
       )}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Stat label="Valeur totale" help="Valeur du compte selon Hyperliquid : marge perp + soldes spot." value={totalValue === null ? "…" : fmtUsd(totalValue)} />
-        <Stat label="Marge perp" help="Valeur du compte de marge, tous DEX confondus (crypto + HIP-3)." value={states.data ? fmtUsd(perpMargin) : "…"} />
-        <Stat label="Exposition" help="Somme des notionnels des positions ouvertes, au prix courant." value={states.data ? fmtUsd(exposure) : "…"} />
+        <Stat {...stat("total")} label="Valeur totale" help="Valeur du compte selon Hyperliquid : marge perp + soldes spot." value={totalValue === null ? "…" : fmtUsd(totalValue)} />
+        <Stat {...stat("margin")} label="Marge perp" help="Valeur du compte de marge, tous DEX confondus (crypto + HIP-3)." value={states.data ? fmtUsd(perpMargin) : "…"} />
+        <Stat {...stat("exposure")} label="Exposition" help="Somme des notionnels des positions ouvertes, au prix courant." value={states.data ? fmtUsd(exposure) : "…"} />
         <Stat
+          {...stat("leverage")}
           label="Levier effectif"
           help="Exposition ÷ marge perp. Différent du levier choisi par position : c'est le risque réel du compte."
           value={perpMargin > 0 ? `${(exposure / perpMargin).toFixed(2)}×` : "—"}
         />
-        <Stat label="PnL latent" help="Recalculé en direct au prix courant." value={fmtUsdSigned(upnl)} tone={upnl} />
-        <Stat label="Retirable" help="Montant retirable sans réduire de position." value={states.data ? fmtUsd(withdrawable) : "…"} />
+        <Stat {...stat("upnl")} label="PnL latent" help="Recalculé en direct au prix courant." value={fmtUsdSigned(upnl)} tone={upnl} />
+        <Stat {...stat("withdrawable")} label="Retirable" help="Montant retirable sans réduire de position." value={states.data ? fmtUsd(withdrawable) : "…"} />
       </div>
+      {open && states.data && <WalletStatDetail id={open} positions={positions} dexs={dexMargins} total={totalValue} onClose={() => setOpen(null)} />}
 
       <div className="grid gap-4 xl:grid-cols-3">
         <PnlCard breakdown={breakdown} loading={!funding || !portfolio.data} />
@@ -364,6 +377,7 @@ function HistoryCard({ windows }: { windows: Map<PortfolioWindow, { accountValue
 }
 
 function PositionsTable({ positions, loading }: { positions: PositionView[]; loading: boolean }) {
+  const [open, setOpen] = useState<string | null>(null);
   return (
     <Panel padded={false}>
       <h3 className="px-4 pt-3 text-sm font-medium text-gray-300">
@@ -398,9 +412,12 @@ function PositionsTable({ positions, loading }: { positions: PositionView[]; loa
             <tbody>
               {positions.map((p) => {
                 const risk = liqRisk(p.liqDistance);
+                const key = `${p.dex}:${p.coin}`;
                 return (
-                  <tr key={`${p.dex}:${p.coin}`} className="border-t border-bg-border">
-                    <td className="px-3 py-1.5 font-medium text-white">
+                  <Fragment key={key}>
+                  <tr onClick={rowToggle(() => setOpen((o) => (o === key ? null : key)))} className="cursor-pointer border-t border-bg-border hover:bg-bg-hover">
+                    <td className="whitespace-nowrap px-3 py-1.5 font-medium text-white">
+                      <Chevron open={open === key} label={p.coin} />
                       {p.dex ? p.coin.slice(p.dex.length + 1) : p.coin}
                       {p.dex && <span className="ml-1.5 rounded bg-purple-500/15 px-1 py-px text-[10px] uppercase text-purple-300">{p.dex}</span>}
                     </td>
@@ -427,6 +444,12 @@ function PositionsTable({ positions, loading }: { positions: PositionView[]; loa
                     </td>
                     <td className={`px-3 py-1.5 text-right tabular-nums ${colorPct(p.fundingSinceOpen)}`}>{fmtUsdSigned(p.fundingSinceOpen)}</td>
                   </tr>
+                  {open === key && (
+                    <DetailRow colSpan={11}>
+                      <PositionDetail p={p} />
+                    </DetailRow>
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -540,12 +563,15 @@ function Panel({ children, padded = true }: { children: ReactNode; padded?: bool
   return <section className={`rounded-lg border border-bg-border bg-bg-panel ${padded ? "p-4" : "pb-1"}`}>{children}</section>;
 }
 
-function Stat({ label, value, help, tone }: { label: string; value: string; help?: string; tone?: number }) {
+function Stat({ label, value, help, tone, active, onClick }: { label: string; value: string; help?: string; tone?: number; active: boolean; onClick: () => void }) {
   return (
-    <div className="rounded-lg border border-bg-border bg-bg-panel px-3 py-2.5">
+    <div onClick={rowToggle(onClick)} className={`cursor-pointer rounded-lg border bg-bg-panel px-3 py-2.5 hover:border-gray-600 ${active ? "border-gray-500" : "border-bg-border"}`}>
       <div className="flex items-center text-xs text-gray-500">
         {label}
         {help && <InfoTip text={help} />}
+        <span className="ml-auto">
+          <Chevron open={active} label={label} />
+        </span>
       </div>
       <div className={`mt-1 text-lg font-semibold tabular-nums ${tone === undefined ? "text-white" : colorPct(tone)}`}>{value}</div>
     </div>

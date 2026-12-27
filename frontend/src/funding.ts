@@ -140,3 +140,42 @@ export function breakEvenDays(spreadApr: number, fee: number): number | null {
   if (spreadApr <= 0) return null;
   return fee / (spreadApr / 365);
 }
+
+export interface LegPlan {
+  venue: Venue;
+  side: "short" | "long";
+  rate: number;
+  intervalHours: number;
+  apr: number;
+  /** Dollars encaissés (+) ou payés (−) par jour sur cette jambe. */
+  perDay: number;
+}
+
+export interface ArbPlan {
+  legs: [LegPlan, LegPlan];
+  perDay: number;
+  /** Aller-retour complet sur les deux jambes. */
+  fee: number;
+  breakEven: number | null;
+  /** Résultat net des frais après n jours, à écart constant. */
+  net: { days: number; usd: number }[];
+}
+
+/** Ce que rapporte l'arbitrage pour `notional` dollars PAR JAMBE. */
+export function arbPlan(row: ArbRow, mode: FeeMode, notional: number, horizons = [1, 7, 30]): ArbPlan | null {
+  if (!row.short || !row.long) return null;
+  const leg = (r: VenueRate, side: "short" | "long"): LegPlan => ({
+    venue: r.venue,
+    side,
+    rate: r.rate,
+    intervalHours: r.intervalHours,
+    apr: r.apr,
+    // Taux positif : les shorts encaissent, les longs paient.
+    perDay: ((side === "short" ? 1 : -1) * r.apr * notional) / 365,
+  });
+  const legs: [LegPlan, LegPlan] = [leg(row.short, "short"), leg(row.long, "long")];
+  const perDay = legs[0].perDay + legs[1].perDay;
+  const share = roundTripFee(row.short.venue, row.long.venue, mode);
+  const fee = share * notional;
+  return { legs, perDay, fee, breakEven: breakEvenDays(row.spreadApr, share), net: horizons.map((days) => ({ days, usd: perDay * days - fee })) };
+}

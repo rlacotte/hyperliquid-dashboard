@@ -60,7 +60,7 @@ import time
 from bisect import bisect_left
 from typing import Any
 
-from . import db
+from . import config, db
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,8 @@ SPLIT_RATIO = 1.8
 # Agréger des dizaines de milliers d'alertes à chaque visite coûterait trop de
 # CPU : le résumé est recalculé par le cycle et servi depuis kv.
 SUMMARY_EVERY_MS = 2 * 3600_000
-SUMMARY_VERSION = 4  # 3 : première alerte du jour ; 4 : divisions d'actions écartées
+# 3 : première alerte du jour ; 4 : divisions d'actions écartées ; 5 : dispersion, mois, règles
+SUMMARY_VERSION = 5
 _SUMMARY_KEY = "track_record_summary"
 _SUMMARY_CLAIM = "track_record_summary_claim"
 # {"cursors": {marché: prochaine heure}, "splits": {marché: [heures]}}
@@ -340,6 +341,7 @@ def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> 
                 "p_beat_btc": round(sum(1 for x in excess if x > 0) / len(excess), 4) if excess else None,
                 "n_days": len({d for d, _ in points}),
                 "excess_ci": block_interval(points),
+                **_spread(points),
             }
             if index and segment in index and h in INDEX_HORIZONS_H:
                 horizons[f"{h}h"].update(_vs_peers(firsts, h, index[segment]))
@@ -391,6 +393,35 @@ def _vs_peers(firsts: list[dict], h: int, index: MarketIndex) -> dict:
         "diff": round(statistics.fmean(xs), 6),
         "diff_median": round(statistics.median(xs), 6),
         "diff_ci": block_interval(points),
+        # Remplace la dispersion calculée face à la référence : même base que le verdict.
+        **_spread(points),
+    }
+
+
+def _spread(points: list[tuple[int, float]]) -> dict:
+    """Ce que la moyenne cache : dispersion des épisodes et stabilité dans le temps."""
+    xs = sorted(x for _, x in points)
+    if not xs:
+        return {}
+    months: dict[str, list[float]] = {}
+    for d, x in points:
+        months.setdefault(time.strftime("%Y-%m", time.gmtime(d * 86400)), []).append(x)
+    n = len(xs)
+    return {
+        # Centiles 5, 25, 75 et 95.
+        "spread": [round(xs[min(n - 1, int(q * n))], 5) for q in (0.05, 0.25, 0.75, 0.95)],
+        "months": [[m, len(v), round(statistics.fmean(v), 5)] for m, v in sorted(months.items())],
+    }
+
+
+def alert_rules() -> dict:
+    """Seuils de déclenchement en vigueur, pour que la page n'en recopie aucun."""
+    return {
+        "price_change": {"warn": config.PRICE_PCT_THRESHOLD_WARN, "crit": config.PRICE_PCT_THRESHOLD_CRIT, "window_min": config.PRICE_LOOKBACK_MIN},
+        "open_interest": {"warn": config.OI_PCT_THRESHOLD_WARN, "crit": config.OI_PCT_THRESHOLD_CRIT, "window_min": config.OI_LOOKBACK_MIN},
+        "volume": {"warn": config.VOLUME_SPIKE_MULT_WARN, "crit": config.VOLUME_SPIKE_MULT_CRIT, "window_min": config.VOLUME_RECENT_MIN, "baseline_min": config.VOLUME_BASELINE_MIN},
+        "funding_rate": {"warn": config.FUNDING_THRESHOLD_WARN, "crit": config.FUNDING_THRESHOLD_CRIT},
+        "confluence": {"warn": config.CONFLUENCE_SCORE_WARN, "crit": config.CONFLUENCE_SCORE_CRIT, "min_criteria": config.CONFLUENCE_MIN_CRITERIA},
     }
 
 
@@ -543,6 +574,7 @@ def compute_summary(now_ms: int) -> dict:
         "outcomes": len(rows),
         # {marché: [horodatages]} : pour pouvoir vérifier ce qui a été écarté.
         "splits": {c: [h * HOUR_MS for h in hs] for c, hs in splits.items()},
+        "rules": alert_rules(),
         "horizons_h": list(HORIZONS_H),
         "lookback_days": LOOKBACK_DAYS,
     }

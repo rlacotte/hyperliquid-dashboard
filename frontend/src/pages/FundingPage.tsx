@@ -17,6 +17,7 @@ import {
 } from "../funding";
 import { colorPct, fmtApr, fmtFunding, fmtUsd, fundingApr } from "../format";
 import { InfoTip } from "../components/InfoTip";
+import { ArbDetail, CarryDetail } from "../components/details/FundingDetail";
 import { AssetDetail } from "../components/AssetDetail";
 
 type Tab = "arb" | "extremes";
@@ -35,7 +36,7 @@ function fmtDuration(ms: number): string {
 
 export function FundingPage() {
   const [tab, setTab] = useState<Tab>("arb");
-  const [selected, setSelected] = useState<Market | null>(null);
+  const [selected, setSelected] = useState<Selection | null>(null);
 
   return (
     <main className="flex min-h-0 flex-1 flex-col overflow-auto p-3 md:overflow-hidden md:p-4">
@@ -61,18 +62,25 @@ export function FundingPage() {
 
       {tab === "arb" ? <ArbTab onSelect={setSelected} /> : <ExtremesTab onSelect={setSelected} />}
 
-      {selected && <DetailWithLivePrice market={selected} onClose={() => setSelected(null)} />}
+      {selected && <DetailWithLivePrice market={selected.market} context={selected.context} onClose={() => setSelected(null)} />}
     </main>
   );
 }
 
-function DetailWithLivePrice({ market, onClose }: { market: Market; onClose: () => void }) {
+/** Marché ouvert, avec ce que l'onglet dit de lui. */
+interface Selection {
+  market: Market;
+  context: ReactNode;
+}
+type OnSelect = (s: Selection) => void;
+
+function DetailWithLivePrice({ market, context, onClose }: { market: Market; context: ReactNode; onClose: () => void }) {
   const mids = useLiveMidsAll([market.dex]);
-  return <AssetDetail market={market} livePx={mids[market.id]} confluence={undefined} onClose={onClose} />;
+  return <AssetDetail market={market} livePx={mids[market.id]} confluence={undefined} context={context} onClose={onClose} />;
 }
 
 // --- Arbitrage Hyperliquid ↔ CEX ------------------------------------------------
-function ArbTab({ onSelect }: { onSelect: (m: Market) => void }) {
+function ArbTab({ onSelect }: { onSelect: OnSelect }) {
   // Les taux prédits bougent lentement : une minute suffit. Le compte à rebours
   // est calculé localement à partir de nextFundingTime.
   const predicted = useHlPoll(() => hl.predictedFundings(), 60_000);
@@ -219,7 +227,7 @@ function ArbLine({
   now: number;
   since: number | null;
   market: Market | undefined;
-  onSelect: (m: Market) => void;
+  onSelect: OnSelect;
 }) {
   const short = row.short!;
   const long = row.long!;
@@ -232,7 +240,7 @@ function ArbLine({
 
   return (
     <tr
-      onClick={() => market && onSelect(market)}
+      onClick={() => market && onSelect({ market, context: <ArbDetail row={row} feeMode={feeMode} held={since === null ? null : fmtDuration(now - since)} /> })}
       className={`border-t border-bg-border hover:bg-bg-hover ${market ? "cursor-pointer" : ""}`}
     >
       <td className="px-2 py-1.5 font-medium text-white sm:px-3">{row.coin}</td>
@@ -287,7 +295,7 @@ function ArbLine({
 }
 
 // --- Extrêmes Hyperliquid (y compris HIP-3) ----------------------------------------
-function ExtremesTab({ onSelect }: { onSelect: (m: Market) => void }) {
+function ExtremesTab({ onSelect }: { onSelect: OnSelect }) {
   const markets = useHlPoll(() => hl.allMarkets(), 60_000);
   const [minOi, setMinOi] = useState(1e6);
   const [kind, setKind] = useState<"all" | "perp" | "hip3">("all");
@@ -358,7 +366,7 @@ function ExtremesTab({ onSelect }: { onSelect: (m: Market) => void }) {
             {rows.map((m) => {
               const apr = fundingApr(m.funding!);
               return (
-                <tr key={m.id} onClick={() => onSelect(m)} className="cursor-pointer border-t border-bg-border hover:bg-bg-hover">
+                <tr key={m.id} onClick={() => onSelect({ market: m, context: <CarryDetail market={m} /> })} className="cursor-pointer border-t border-bg-border hover:bg-bg-hover">
                   <td className="px-3 py-1.5">
                     <span className="font-medium text-white">{m.name}</span>
                     {m.kind === "hip3" && (

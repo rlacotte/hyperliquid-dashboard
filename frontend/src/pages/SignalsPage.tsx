@@ -1,9 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { usePolling } from "../hooks/usePolling";
-import { signalLabel, verdict, MIN_CLUSTERS, MIN_COINS, MIN_DAYS, type HorizonKey, type TrackGroup } from "../signals";
+import { signalLabel, verdict, MIN_CLUSTERS, MIN_COINS, MIN_DAYS, type AlertRule, type HorizonKey, type TrackGroup } from "../signals";
 import { colorPct, fmtAgo } from "../format";
 import { InfoTip } from "../components/InfoTip";
+import { Chevron, DetailRow, rowToggle } from "../components/Detail";
+import { SignalDetail } from "../components/details/SignalDetail";
 
 const HORIZONS: HorizonKey[] = ["1h", "4h", "24h"];
 
@@ -14,6 +16,7 @@ const share = (v: number | null | undefined) => (v === null || v === undefined ?
 export function SignalsPage() {
   const track = usePolling(() => api.trackRecord(), 300_000);
   const [h, setH] = useState<HorizonKey>("4h");
+  const [open, setOpen] = useState<string | null>(null);
 
   const groups = useMemo(
     () => [...(track.data?.groups ?? [])].sort((a, b) => (b.horizons[h]?.n ?? 0) - (a.horizons[h]?.n ?? 0)),
@@ -103,9 +106,10 @@ export function SignalsPage() {
               </tr>
             </thead>
             <tbody>
-              {groups.map((g) => (
-                <GroupRow key={`${g.segment ?? "crypto"}|${g.criterion}|${g.sign}`} g={g} h={h} />
-              ))}
+              {groups.map((g) => {
+                const key = `${g.segment ?? "crypto"}|${g.criterion}|${g.sign}`;
+                return <GroupRow key={key} g={g} h={h} rules={track.data?.rules} open={open === key} onToggle={() => setOpen((o) => (o === key ? null : key))} />;
+              })}
             </tbody>
           </table>
         </div>
@@ -114,15 +118,17 @@ export function SignalsPage() {
   );
 }
 
-function GroupRow({ g, h }: { g: TrackGroup; h: HorizonKey }) {
+function GroupRow({ g, h, rules, open, onToggle }: { g: TrackGroup; h: HorizonKey; rules: Record<string, AlertRule> | undefined; open: boolean; onToggle: () => void }) {
   const s = g.horizons[h] ?? { n: 0 };
   const v = verdict(s, g.coins, g.benchmark === undefined ? "BTC" : g.benchmark);
   const tone =
     v.tone === "positive" ? "text-green-400" : v.tone === "negative" ? "text-red-400" : v.tone === "neutral" ? "text-gray-300" : "text-gray-600";
   return (
-    <tr className="border-t border-bg-border">
+    <>
+    <tr onClick={rowToggle(onToggle)} className="cursor-pointer border-t border-bg-border hover:bg-bg-hover">
       <td className="px-3 py-2">
         <div className="font-medium text-gray-100">
+          <Chevron open={open} label={signalLabel(g.criterion, g.sign)} />
           {signalLabel(g.criterion, g.sign)}
           {g.segment === "hip3" && (
             <span
@@ -159,6 +165,12 @@ function GroupRow({ g, h }: { g: TrackGroup; h: HorizonKey }) {
         {v.text}
       </td>
     </tr>
+    {open && (
+      <DetailRow colSpan={9}>
+        <SignalDetail g={g} h={h} rules={rules} />
+      </DetailRow>
+    )}
+    </>
   );
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { colorPct, fmtAgo, fmtPct, fmtUsdLarge, fundingApr } from "../format";
 import { usePolling } from "../hooks/usePolling";
@@ -8,6 +8,7 @@ import {
 } from "../indicators";
 import type { AssetMarket, GlobalMetrics, HistoryPoint } from "../types";
 import { AreaChart } from "./AreaChart";
+import { Fact } from "./Detail";
 import { DetailsPanel } from "./DetailsPanel";
 
 const PERIODS = [
@@ -114,15 +115,6 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
         <span className="text-gray-300">Comment le lire.</span> {ind.reading} Source : {ind.source} Mis à jour il y a {fmtAgo(data.ts)}.
       </p>
     </DetailsPanel>
-  );
-}
-
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex items-baseline justify-between gap-2">
-      <span className="text-gray-500">{label}</span>
-      <span className="whitespace-nowrap font-semibold tabular-nums text-gray-200">{children}</span>
-    </div>
   );
 }
 

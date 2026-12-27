@@ -153,3 +153,32 @@ export function saveWatchlist(list: WatchedWallet[]): void {
     /* stockage indisponible : la liste reste en mémoire pour la session */
   }
 }
+
+export interface ExposureSplit {
+  long: number;
+  short: number;
+  /** Achats moins ventes : ce que le compte gagne ou perd si TOUT bouge ensemble. */
+  net: number;
+}
+
+export function exposureSplit(positions: Pick<PositionView, "side" | "notional">[]): ExposureSplit {
+  let long = 0;
+  let short = 0;
+  for (const p of positions) {
+    if (p.side === "long") long += p.notional;
+    else short += p.notional;
+  }
+  return { long, short, net: long - short };
+}
+
+/** PnL latent d'une position si son prix bouge de `move` (fraction) à partir de maintenant. */
+export function pnlAfter(p: Pick<PositionView, "side" | "notional" | "upnl">, move: number): number {
+  return p.upnl + (p.side === "long" ? 1 : -1) * p.notional * move;
+}
+
+/** Le mouvement `move` déclenche-t-il la liquidation ? Marge du reste du compte non comptée. */
+export function liquidatedBy(p: Pick<PositionView, "side" | "liqDistance">, move: number): boolean {
+  if (p.liqDistance === null) return false;
+  const adverse = p.side === "long" ? -move : move;
+  return adverse >= p.liqDistance;
+}
