@@ -839,7 +839,7 @@ def alerted_coins(since_ms: int) -> list[dict]:
         ).fetchall()
 
 
-def add_market_hours(rows: list[tuple[str, int, float, int]], cursor_key: str, now_ms: int, cursors: dict) -> None:
+def add_market_hours(rows: list[tuple[str, int, float, int]], state_key: str, now_ms: int, state: dict) -> None:
     """Ajoute des rendements à l'indice et avance les curseurs dans la MÊME
     transaction : un échec entre les deux compterait des heures deux fois."""
     with get_conn() as conn:
@@ -853,7 +853,19 @@ def add_market_hours(rows: list[tuple[str, int, float, int]], cursor_key: str, n
         conn.execute(
             "INSERT INTO kv (key, ts, value) VALUES (%s, %s, %s) "
             "ON CONFLICT (key) DO UPDATE SET ts = EXCLUDED.ts, value = EXCLUDED.value",
-            (cursor_key, now_ms, Jsonb(cursors)),
+            (state_key, now_ms, Jsonb(state)),
+        )
+
+
+def reset_market_hours(segment: str, state_key: str, now_ms: int, state: dict) -> None:
+    """Vide l'indice d'un segment pour le reconstruire depuis les bougies.
+    Même transaction que l'état : sinon des heures compteraient deux fois."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM market_hours WHERE segment = %s", (segment,))
+        conn.execute(
+            "INSERT INTO kv (key, ts, value) VALUES (%s, %s, %s) "
+            "ON CONFLICT (key) DO UPDATE SET ts = EXCLUDED.ts, value = EXCLUDED.value",
+            (state_key, now_ms, Jsonb(state)),
         )
 
 

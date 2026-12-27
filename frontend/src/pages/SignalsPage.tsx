@@ -65,6 +65,12 @@ export function SignalsPage() {
             ou {MIN_COINS} coins distincts. ● : l'intervalle à 95 % exclut zéro et l'épisode médian va dans le même sens. Sur une cinquantaine de mesures,
             deux ou trois peuvent passer ce seuil par hasard.
           </li>
+          {Object.keys(track.data?.splits ?? {}).length > 0 && (
+            <li>
+              <span className="text-gray-300">Divisions d'actions écartées</span> ({Object.keys(track.data!.splits!).join(", ")}) : le cours change
+              d'échelle d'un coup sans que personne ne gagne ni ne perde. Les alertes concernées ne sont pas mesurées.
+            </li>
+          )}
           <li>Frais, funding et glissement ne sont pas déduits : un écart mesuré n'est pas un gain réalisable.</li>
           <li>Source : bougies Hyperliquid, indépendantes des interruptions passées de notre collecte. Rattrapage progressif de l'historique.</li>
         </ul>

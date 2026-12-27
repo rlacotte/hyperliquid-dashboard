@@ -64,6 +64,8 @@ export interface TrackRecord {
   /** Absents des réponses antérieures à décembre 2026. */
   version?: number;
   ts?: number;
+  /** Divisions d'actions écartées : {marché: [horodatages]}. */
+  splits?: Record<string, number[]>;
 }
 
 /** Même règle que le backend (signal_sign) : sens de l'alerte. */

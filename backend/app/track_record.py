@@ -41,6 +41,12 @@ Trois choix revus en décembre 2026, après relecture des données brutes :
    après une chute ; la première alerte, 0. C'est aussi la seule connue en
    temps réel : on ne sait jamais, en la recevant, si d'autres suivront.
 
+7. Les DIVISIONS D'ACTIONS (HIP-3) ne sont pas des mouvements. Un regroupement
+   de titres (SNXX, cours ×7,7 le 8 décembre 2026) comptait pour +528 % et
+   portait à lui seul l'effet « établi » du funding HIP-3. Ces heures sont
+   repérées dans les cours, retirées de l'indice, et les alertes voisines ne
+   sont pas mesurées (cf. without_splits).
+
 Coût maîtrisé : une alerte n'est recalculée que lorsqu'un nouvel horizon arrive
 à maturité (au plus 3 fois), et chaque passe est bornée en nombre de coins.
 """
@@ -90,12 +96,16 @@ INDEX_MIN_SHARE = 0.7
 # souvent plus d'un jour.
 BLOCK_DAYS = 3
 MIN_BLOCKS = 5
+# Division ou regroupement d'actions : cours multiplié ou divisé par au moins
+# 1,8 d'une heure à l'autre. Une division 2 pour 1 est donc vue, une 3 pour 2 non.
+SPLIT_RATIO = 1.8
 # Agréger des dizaines de milliers d'alertes à chaque visite coûterait trop de
 # CPU : le résumé est recalculé par le cycle et servi depuis kv.
 SUMMARY_EVERY_MS = 2 * 3600_000
-SUMMARY_VERSION = 3  # 3 : première alerte du jour au lieu de la moyenne du jour
+SUMMARY_VERSION = 4  # 3 : première alerte du jour ; 4 : divisions d'actions écartées
 _SUMMARY_KEY = "track_record_summary"
 _SUMMARY_CLAIM = "track_record_summary_claim"
+# {"cursors": {marché: prochaine heure}, "splits": {marché: [heures]}}
 _INDEX_KEY = "market_hours_cursors"
 
 
@@ -187,6 +197,41 @@ def hourly_returns(candles: list[tuple[int, float]]) -> list[tuple[int, float]]:
     """(heure, rendement d'une ouverture à la suivante). Un trou n'est pas comblé."""
     opens = {t // HOUR_MS: o for t, o in candles if o > 0}
     return [(h, opens[h + 1] / o - 1) for h, o in sorted(opens.items()) if h + 1 in opens]
+
+
+def find_splits(candles: list[tuple[int, float]]) -> list[int]:
+    """Heures (UTC, depuis 1970) où le cours change d'échelle d'une ouverture à
+    la suivante : division ou regroupement d'actions."""
+    opens = [(t, o) for t, o in candles if o > 0]
+    return [
+        b[0] // HOUR_MS - 1
+        for a, b in zip(opens, opens[1:])
+        if b[1] / a[1] >= SPLIT_RATIO or a[1] / b[1] >= SPLIT_RATIO
+    ]
+
+
+def without_splits(rows: list[dict], splits: dict[str, list[int]]) -> list[dict]:
+    """Écarte ce qu'une division d'actions fausse.
+
+    - Alerte dans les 24 h qui suivent : le « mouvement » de prix, d'open
+      interest ou de volume qui l'a déclenchée est celui de la division. Elle
+      disparaît, et ne peut donc pas être la première du jour.
+    - Alerte antérieure dont l'horizon enjambe la division : non mesurée.
+    """
+    if not splits:
+        return rows
+    out = []
+    for r in rows:
+        spans = [(k * HOUR_MS, (k + 1) * HOUR_MS) for k in splits.get(r["coin"], ())]
+        ts = int(r["ts"])
+        if any(a < ts and b > ts - DAY_MS for a, b in spans):
+            continue
+        for h in HORIZONS_H:
+            # +1 h : le prix de sortie est la première ouverture APRÈS l'horizon.
+            if any(ts <= a < ts + (h + 1) * HOUR_MS for a, _ in spans):
+                r = {**r, f"ret_{h}h": None}
+        out.append(r)
+    return out
 
 
 class MarketIndex:
@@ -420,8 +465,15 @@ async def refresh_index(client, now_ms: int, batch: int = INDEX_COINS_PER_PASS) 
     """Ajoute à l'indice les heures manquantes de quelques marchés alertés, les
     moins à jour d'abord. Chaque marché est relu une fois par jour."""
     stored = db.kv_get(_INDEX_KEY)
+    state = stored[1] if stored else {"cursors": {}, "splits": {}}
+    if "cursors" not in state:
+        # Format d'avant les divisions (curseurs seuls) : l'indice HIP-3 en
+        # contient peut-être, il est reconstruit. Les cryptos n'en ont pas.
+        state = {"cursors": {c: h for c, h in state.items() if segment_of(c) != "hip3"}, "splits": {}}
+        db.reset_market_hours("hip3", _INDEX_KEY, now_ms, state)
     # {marché: prochaine heure à ajouter}
-    cursors: dict[str, int] = dict(stored[1]) if stored else {}
+    cursors: dict[str, int] = dict(state["cursors"])
+    splits: dict[str, list[int]] = dict(state["splits"])
     this_hour = now_ms // HOUR_MS
     floor = this_hour - LOOKBACK_DAYS * 24
     known = {r["coin"]: r["first_ts"] for r in db.alerted_coins(now_ms - LOOKBACK_DAYS * DAY_MS)}
@@ -446,13 +498,17 @@ async def refresh_index(client, now_ms: int, batch: int = INDEX_COINS_PER_PASS) 
             failed.append(coin)
             continue
         since = max(cursors.get(coin, 0), start[segment_of(coin)])
+        jumps = [h for h in find_splits(candles) if h >= since] if segment_of(coin) == "hip3" else []
+        if jumps:
+            logger.info("Division d'actions sur %s : heures %s", coin, jumps)
+            splits[coin] = sorted({*splits.get(coin, []), *jumps})
         # L'ouverture de l'heure en cours est connue : l'heure précédente est complète.
         for hour, r in hourly_returns(candles):
-            if since <= hour < this_hour:
+            if since <= hour < this_hour and hour not in jumps:
                 add.setdefault((segment_of(coin), hour), []).append(r)
         # Marché retiré ou sans bougie : marqué à jour, sinon il bloquerait la file.
         cursors[coin] = this_hour
-    db.add_market_hours([(s, h, math.fsum(v), len(v)) for (s, h), v in add.items()], _INDEX_KEY, now_ms, cursors)
+    db.add_market_hours([(s, h, math.fsum(v), len(v)) for (s, h), v in add.items()], _INDEX_KEY, now_ms, {"cursors": cursors, "splits": splits})
     return {"index_coins": len(chosen) - len(failed), "index_failed": failed, "index_left": len(due) - len(chosen)}
 
 
@@ -475,14 +531,18 @@ def store_summary(now_ms: int) -> None:
 
 def compute_summary(now_ms: int) -> dict:
     rows = db.alert_outcomes_rows(LOOKBACK_DAYS)
+    stored = db.kv_get(_INDEX_KEY)
+    splits = stored[1].get("splits", {}) if stored else {}
     hours: dict[str, list[tuple[int, float, int]]] = {}
     for r in db.market_hours_rows(now_ms // HOUR_MS - LOOKBACK_DAYS * 24):
         hours.setdefault(r["segment"], []).append((r["hour"], r["sum_ret"], r["n"]))
     return {
         "version": SUMMARY_VERSION,
         "ts": now_ms,
-        "groups": aggregate(rows, {s: MarketIndex(v) for s, v in hours.items()}),
+        "groups": aggregate(without_splits(rows, splits), {s: MarketIndex(v) for s, v in hours.items()}),
         "outcomes": len(rows),
+        # {marché: [horodatages]} : pour pouvoir vérifier ce qui a été écarté.
+        "splits": {c: [h * HOUR_MS for h in hs] for c, hs in splits.items()},
         "horizons_h": list(HORIZONS_H),
         "lookback_days": LOOKBACK_DAYS,
     }

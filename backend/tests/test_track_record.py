@@ -426,8 +426,8 @@ def test_un_marche_en_echec_est_repris_sans_bloquer(monkeypatch):
             return await super().get_candles(coin, *a)
 
     info = asyncio.run(tr.maybe_process(Flaky(), NOW))
-    assert info["index_failed"] == ["BAD"] and "BAD" not in s["kv"][tr._INDEX_KEY][1]
-    assert s["kv"][tr._INDEX_KEY][1]["AAA"] == NOW // H
+    assert info["index_failed"] == ["BAD"] and "BAD" not in s["kv"][tr._INDEX_KEY][1]["cursors"]
+    assert s["kv"][tr._INDEX_KEY][1]["cursors"]["AAA"] == NOW // H
 
 
 def test_un_indice_en_echec_ne_perd_pas_les_resultats(monkeypatch):
@@ -446,3 +446,53 @@ def test_resume_servi_depuis_le_cache_sauf_ancien_format(monkeypatch):
     assert tr.summary()["groups"] == ["cache"]
     s["kv"][tr._SUMMARY_KEY] = (0, {"groups": ["ancien"]})
     assert tr.summary()["groups"] == []
+
+
+# --- Divisions d'actions (HIP-3) ------------------------------------------------------
+def test_reperer_une_division_mais_pas_un_mouvement():
+    # Cours réels : SNDK 8 pour 1 le 20/11, SNXX regroupé le 08/12.
+    assert tr.find_splits([(0, 750.0), (H, 753.69), (2 * H, 92.583), (3 * H, 93.0)]) == [1]
+    assert tr.find_splits([(0, 2.0828), (H, 16.049)]) == [0]
+    assert tr.find_splits([(0, 100.0), (H, 51.0)]) == [0]                       # 2 pour 1
+    assert tr.find_splits([(0, 100.0), (H, 131.0), (2 * H, 90.0)]) == []        # +31 % puis −31 % : vrais mouvements
+
+
+def test_alertes_faussees_par_une_division():
+    k, day = 100, 24 * H                                                         # division pendant l'heure 100
+    def alert(ts):
+        return {**row("funding_rate", -1, 0.01, coin="xyz:SNXX", ts=ts, r24=5.28, b24=0.0), "ret_4h": 0.02, "btc_4h": 0.0}
+    keep = lambda ts: tr.without_splits([alert(ts)], {"xyz:SNXX": [k]})
+    # 22 h avant : 1 h et 4 h restent valables, 24 h enjambe la division.
+    r = keep((k - 22) * H)[0]
+    assert (r["ret_1h"], r["ret_4h"], r["ret_24h"]) == (0.01, 0.02, None)
+    assert keep((k - 30) * H)[0]["ret_24h"] == 5.28                              # terminée avant
+    assert keep(k * H + 60_000) == [] and keep((k + 20) * H) == []               # déclenchées par la division
+    assert keep((k + 1) * H + day)[0]["ret_24h"] == 5.28                         # plus de 24 h après
+    assert tr.without_splits([alert(k * H + 60_000)], {"xyz:AUTRE": [k]}) != []
+
+
+def test_la_division_n_entre_pas_dans_l_indice(monkeypatch):
+    s = _job(monkeypatch, coins=[("xyz:SNXX", NOW - 50 * H), ("AAA", NOW - 50 * H)], claims={tr._PASS_KEY})
+    jump = NOW // H - 10
+
+    class Split(FakeClient):
+        async def get_candles(self, coin, interval, lo, hi):
+            return [{"t": h * H, "o": "16" if h > jump else "2"} for h in range(lo // H, hi // H + 1)]
+
+    asyncio.run(tr.maybe_process(Split(), NOW))
+    assert s["kv"][tr._INDEX_KEY][1]["splits"] == {"xyz:SNXX": [jump]}           # crypto : jamais une division
+    hours = {(seg, h): r for seg, h, r, _ in s["hours"]}
+    assert ("hip3", jump) not in hours and hours["hip3", jump - 1] == 0
+    assert hours["crypto", jump] == 7.0
+
+
+def test_ancien_indice_hip3_reconstruit_sans_toucher_aux_cryptos(monkeypatch):
+    s = _job(monkeypatch, coins=[("AAA", NOW - 50 * H), ("xyz:T", NOW - 50 * H)], claims={tr._PASS_KEY})
+    s["kv"][tr._INDEX_KEY] = (0, {"AAA": NOW // H, "xyz:T": NOW // H})
+    reset = []
+    monkeypatch.setattr(tr.db, "reset_market_hours", lambda seg, key, now, state: reset.append((seg, state["cursors"])))
+    client = FakeClient()
+    asyncio.run(tr.maybe_process(client, NOW))
+    assert reset == [("hip3", {"AAA": NOW // H})] and client.calls == ["xyz:T"]
+    asyncio.run(tr.maybe_process(client, NOW + 2 * H))
+    assert len(reset) == 1
