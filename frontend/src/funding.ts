@@ -29,7 +29,7 @@ export type FeeMode = "taker" | "maker";
 /**
  * Frais au palier de base (sans remise de volume ni de staking).
  * Hyperliquid : 0,045 % / 0,015 % ; Binance USDⓈ-M : 0,05 % / 0,02 % ;
- * Bybit : 0,055 % / 0,02 %. Les marchés HIP-3 facturent le double, mais ils ne
+ * Bybit : 0,055 % / 0,02 %. Les marchés HIP-3 ont leur propre barème, mais ils ne
  * sont pas listés sur Binance/Bybit et n'entrent donc pas dans ce calcul.
  */
 export const FEES: Record<FeeMode, Record<Venue, number>> = {

@@ -45,10 +45,12 @@ async def export_outcomes(
 
 @router.post("/track-record/refresh")
 async def refresh_track_record(
-    batch: int = Query(12, ge=1, le=20), authorization: str | None = Header(default=None)
+    batch: int = Query(12, ge=1, le=20),
+    funding: int = Query(0, ge=0, le=20),
+    authorization: str | None = Header(default=None),
 ):
-    """Avance l'indice du marché d'un gros lot et recalcule le résumé, sans
-    attendre le rythme normal des cycles (protégé par CRON_SECRET)."""
+    """Avance l'indice du marché d'un gros lot (`batch` marchés), le funding payé
+    (`funding` pages de 45 de poids) et recalcule le résumé, sans attendre le rythme normal des cycles (protégé par CRON_SECRET)."""
     if not _authorized(authorization):
         raise HTTPException(status_code=401, detail="Non autorisé")
     now_ms = int(time.time() * 1000)
@@ -57,5 +59,7 @@ async def refresh_track_record(
         raise HTTPException(status_code=409, detail="Passe en cours, réessayez dans 20 s")
     async with fresh_client() as hl:
         info = await track_record.refresh_index(hl, now_ms, batch)
+        if funding:
+            info.update(await track_record.refresh_funding(hl, now_ms, funding))
     track_record.store_summary(now_ms)
     return info or {"done": True}

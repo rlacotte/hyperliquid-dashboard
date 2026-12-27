@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { arbPlan, FEES, VENUE_LABEL, type ArbRow, type FeeMode } from "../../funding";
+import { arbPlan, VENUE_LABEL, type ArbRow, type FeeMode } from "../../funding";
 import { colorPct, fmtApr, fmtFunding, fmtUsd, fmtUsdSigned, fundingApr } from "../../format";
 import type { Market } from "../../hl/client";
 import { Block, Fact, Note } from "../Detail";
@@ -78,7 +78,7 @@ export function CarryDetail({ market }: { market: Market }) {
   if (market.funding === null || market.funding === 0) return null;
   const day = Math.abs(market.funding) * 24;
   const side = market.funding > 0 ? "vendeurs (shorts)" : "acheteurs (longs)";
-  const fee = 2 * FEES.taker.HlPerp * (market.kind === "hip3" ? 2 : 1);
+  const fee = 2 * market.takerFee;
   return (
     <section className="space-y-3 text-xs text-gray-400">
       <div className="flex flex-wrap items-center justify-between gap-2">

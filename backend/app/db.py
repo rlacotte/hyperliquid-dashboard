@@ -194,6 +194,12 @@ def init_db() -> None:
         # Résolution des bougies utilisées (15 ou 60 min) : à 60 min, l'horizon
         # 1 h n'est pas mesurable et ne doit pas rester « en attente ».
         conn.execute("ALTER TABLE alert_outcomes ADD COLUMN IF NOT EXISTS resolution_min INTEGER NOT NULL DEFAULT 15")
+        # Résultat net : glissement aller-retour relevé à l'alerte, et funding
+        # cumulé d'un acheteur sur chaque horizon (moins celui du BTC pour les
+        # cryptos, puisque la position est couverte en BTC).
+        for col in ("slip", "fund_1h", "fund_4h", "fund_24h"):
+            conn.execute(f"ALTER TABLE alert_outcomes ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION")
+        conn.execute("ALTER TABLE alert_outcomes ADD COLUMN IF NOT EXISTS fund_tries SMALLINT NOT NULL DEFAULT 0")
 
         # Témoin du track record : indice horaire équipondéré des marchés alertés
         # (remplace baseline_days, conservée mais plus alimentée).
@@ -756,6 +762,7 @@ def pending_alert_outcomes(now_ms: int, horizon_ms: list[int], lookback_days: in
             "criterion": r["criterion"],
             "severity": r["severity"],
             "sign": signal_sign(r["criterion"], r["details"], r["direction"]),
+            "slip": (r["details"] or {}).get("impact"),
         }
         for r in rows
     ]
@@ -770,7 +777,7 @@ def upsert_alert_outcomes(rows: list[dict], now_ms: int) -> None:
             r["alert_id"], r["coin"], r["ts"], r["criterion"], r["severity"], r["sign"], r.get("px0"),
             r.get("ret_1h"), r.get("ret_4h"), r.get("ret_24h"),
             r.get("btc_1h"), r.get("btc_4h"), r.get("btc_24h"),
-            bool(r.get("complete")), r.get("resolution_min", 15), now_ms,
+            bool(r.get("complete")), r.get("resolution_min", 15), now_ms, r.get("slip"),
         )
         for r in rows
     ]
@@ -780,8 +787,8 @@ def upsert_alert_outcomes(rows: list[dict], now_ms: int) -> None:
                 """
                 INSERT INTO alert_outcomes
                     (alert_id, coin, ts, criterion, severity, sign, px0,
-                     ret_1h, ret_4h, ret_24h, btc_1h, btc_4h, btc_24h, complete, resolution_min, attempts, computed_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s)
+                     ret_1h, ret_4h, ret_24h, btc_1h, btc_4h, btc_24h, complete, resolution_min, attempts, computed_at, slip)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s, %s)
                 ON CONFLICT (alert_id) DO UPDATE SET
                     px0 = COALESCE(alert_outcomes.px0, EXCLUDED.px0),
                     ret_1h = COALESCE(alert_outcomes.ret_1h, EXCLUDED.ret_1h),
@@ -792,6 +799,7 @@ def upsert_alert_outcomes(rows: list[dict], now_ms: int) -> None:
                     btc_24h = COALESCE(alert_outcomes.btc_24h, EXCLUDED.btc_24h),
                     complete = alert_outcomes.complete OR EXCLUDED.complete,
                     resolution_min = EXCLUDED.resolution_min,
+                    slip = COALESCE(alert_outcomes.slip, EXCLUDED.slip),
                     attempts = alert_outcomes.attempts + 1,
                     computed_at = EXCLUDED.computed_at
                 """,
@@ -803,10 +811,40 @@ def alert_outcomes_rows(lookback_days: int) -> list[dict]:
     since = int(time.time() * 1000) - lookback_days * 86400_000
     with get_conn() as conn:
         return conn.execute(
-            "SELECT coin, ts, criterion, severity, sign, ret_1h, ret_4h, ret_24h, btc_1h, btc_4h, btc_24h "
+            "SELECT coin, ts, criterion, severity, sign, ret_1h, ret_4h, ret_24h, btc_1h, btc_4h, btc_24h, "
+            "slip, fund_1h, fund_4h, fund_24h "
             "FROM alert_outcomes WHERE ts > %s AND (ret_1h IS NOT NULL OR ret_4h IS NOT NULL)",
             (since,),
         ).fetchall()
+
+
+_NEEDS_FUNDING = "fund_24h IS NULL AND fund_tries < 3 AND ts > %(since)s AND ts < %(ripe)s AND ret_4h IS NOT NULL"
+
+
+def outcomes_missing_funding(since_ms: int, ripe_ms: int, coins: int) -> list[dict]:
+    """Alertes sans funding, pour les `coins` marchés en attente depuis le plus longtemps."""
+    with get_conn() as conn:
+        return conn.execute(
+            f"WITH c AS (SELECT coin, min(ts) AS oldest FROM alert_outcomes WHERE {_NEEDS_FUNDING} "
+            "GROUP BY coin ORDER BY oldest, coin LIMIT %(coins)s) "
+            f"SELECT o.alert_id, o.coin, o.ts FROM (SELECT * FROM alert_outcomes WHERE {_NEEDS_FUNDING}) o "
+            "JOIN c USING (coin) ORDER BY c.oldest, o.coin, o.ts",
+            {"since": since_ms, "ripe": ripe_ms, "coins": coins},
+        ).fetchall()
+
+
+def set_outcome_funding(rows: list[tuple[float | None, float | None, float | None, int]]) -> None:
+    """(1 h, 4 h, 24 h, alert_id). Un essai infructueux est compté : un marché sans
+    historique de funding ne doit pas bloquer la file."""
+    if not rows:
+        return
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                "UPDATE alert_outcomes SET fund_1h = %s, fund_4h = %s, fund_24h = %s, fund_tries = fund_tries + 1 "
+                "WHERE alert_id = %s",
+                rows,
+            )
 
 
 OUTCOME_EXPORT_COLUMNS = (

@@ -102,6 +102,14 @@ class _CycleWriter:
             (coin, Criterion.CONFLUENCE.value, score, direction, message, severity.value, details)
         )
 
+    def note_impact(self, assets: list[AssetMarket]) -> None:
+        """Glissement au moment de l'alerte : juste après un choc, il dépasse
+        largement sa valeur habituelle, et rien ne permet de le retrouver après."""
+        impact = {a.coin: a.impact for a in assets if a.impact is not None}
+        for coin, *_, details, _score, _direction in self._inserts:
+            if coin in impact:
+                details["impact"] = round(impact[coin], 7)
+
     def flush(self) -> None:
         # Résolutions d'abord : un couple résolu ce cycle libère la place pour
         # une éventuelle réinsertion, et l'index unique partiel refuserait les
@@ -449,6 +457,7 @@ def evaluate_all(
         except Exception:
             logger.exception("Erreur évaluation arbitrage de funding")
 
+    writer.note_impact(assets)
     writer.flush()
 
     # Publie les scores pour la route /api/confluence

@@ -318,8 +318,8 @@ function ExtremesTab({ onSelect }: { onSelect: OnSelect }) {
       <p className="mb-3 max-w-4xl text-xs leading-relaxed text-gray-500">
         Les funding les plus extrêmes de Hyperliquid, y compris les marchés HIP-3 (actions, matières premières…) qui
         n'existent pas sur Binance ni Bybit et échappent donc à l'arbitrage classique. Un funding extrême signale un
-        positionnement déséquilibré ; encaisser le funding expose au prix, ce n'est pas un arbitrage. Les marchés HIP-3
-        facturent des frais doublés.
+        positionnement déséquilibré ; encaisser le funding expose au prix, ce n'est pas un arbitrage. La plupart
+        des marchés HIP-3 ont des frais réduits, autour de 0,009 % par ordre au marché.
       </p>
       <div className="mb-3 flex flex-wrap items-center gap-3 text-xs">
         <Segmented

@@ -47,7 +47,7 @@ export const numOrNull = (v: unknown): number | null => {
 
 // --- Types bruts (sous-ensemble utilisé) --------------------------------------
 export interface RawPerpMeta {
-  universe: { name: string; szDecimals: number; maxLeverage: number; isDelisted?: boolean; onlyIsolated?: boolean }[];
+  universe: { name: string; szDecimals: number; maxLeverage: number; isDelisted?: boolean; onlyIsolated?: boolean; growthMode?: string; deployerFeeScale?: string }[];
 }
 export interface RawPerpCtx {
   funding: string;
@@ -96,6 +96,19 @@ export interface Market {
   maxLeverage: number | null;
   szDecimals: number;
   isDelisted: boolean;
+  /** Frais d'un ordre au marché au palier de base, en fraction (perps). */
+  takerFee: number;
+}
+
+/**
+ * Barème officiel : 0,045 % sur le DEX principal. En HIP-3 s'ajoute la part du
+ * déployeur, et le « growth mode » divise le tout par dix — d'où 0,009 % sur la
+ * plupart des actions, et non le double du tarif normal.
+ */
+export function perpTakerFee(u: { growthMode?: string; deployerFeeScale?: string }, dex: string): number {
+  if (!dex) return 0.00045;
+  const share = num(u.deployerFeeScale ?? "1");
+  return 0.00045 * (share < 1 ? share + 1 : share * 2) * (u.growthMode === "enabled" ? 0.1 : 1);
 }
 
 const change = (mark: number, prev: number) => (prev > 0 ? (mark - prev) / prev : 0);
@@ -123,6 +136,7 @@ function perpMarkets(meta: RawPerpMeta, ctxs: RawPerpCtx[], dex: string): Market
       maxLeverage: u.maxLeverage,
       szDecimals: u.szDecimals,
       isDelisted: Boolean(u.isDelisted),
+      takerFee: perpTakerFee(u, dex),
     });
   });
   return out;
@@ -154,6 +168,7 @@ function spotMarkets(meta: RawSpotMeta, ctxs: RawSpotCtx[]): Market[] {
       maxLeverage: null,
       szDecimals: 0,
       isDelisted: false,
+      takerFee: 0.0007,
     });
   }
   return out;

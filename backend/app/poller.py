@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 
-from . import alert_engine, cache, config, db, funding_arb, notifier
+from . import alert_engine, cache, config, db, funding_arb, notifier, trade_costs
 from .hyperliquid_client import HyperliquidClient, fresh_client
 from .models import AssetMarket
 
@@ -47,6 +47,8 @@ def _build_assets(universe: list[dict], asset_ctxs: list[dict], mids: dict) -> l
                 day_ntl_vlm=float(ctx.get("dayNtlVlm", 0) or 0),
                 day_base_vlm=float(ctx.get("dayBaseVlm", 0) or 0),
                 change_24h_pct=change_pct,
+                taker_fee=trade_costs.taker_fee(meta, coin),
+                impact=trade_costs.round_trip_impact(ctx),
             )
         )
     return assets
@@ -226,6 +228,12 @@ async def _poll_with(client: HyperliquidClient) -> dict:
         global_metrics.persist_history(gm)
     except Exception:
         logger.exception("Erreur collecte métriques globales")
+
+    # Coût habituel d'un trade sur chaque marché (frais, glissement) : toutes les 30 min.
+    try:
+        trade_costs.sample([*crypto, *hip3], now_ms)
+    except Exception:
+        logger.exception("Erreur coûts de transaction")
 
     # Risque de mouvement (volatilité implicite Deribit) : toutes les 30 min.
     move_risk_info = None

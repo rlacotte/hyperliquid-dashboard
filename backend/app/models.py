@@ -22,6 +22,10 @@ class Criterion(str, Enum):
     FUNDING_ARB = "funding_arb"
 
 
+# Frais d'un ordre au marché, palier de base, perps du DEX principal.
+TAKER_FEE = 0.00045
+
+
 class AssetMarket(BaseModel):
     """État marché d'un actif perp, aligné avec metaAndAssetCtxs."""
 
@@ -38,6 +42,9 @@ class AssetMarket(BaseModel):
     day_ntl_vlm: float = 0.0
     day_base_vlm: float = 0.0
     change_24h_pct: float = 0.0
+    # Coûts (cf. trade_costs) : internes, absents de /api/markets.
+    taker_fee: float = Field(default=TAKER_FEE, exclude=True)
+    impact: float | None = Field(default=None, exclude=True)
 
 
 class MarketsResponse(BaseModel):

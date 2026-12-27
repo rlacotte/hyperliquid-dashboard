@@ -6,7 +6,8 @@ import { impliedMedian, priceAtSurvival } from "./outcomes";
 import { buildPanel, calibrate, parseMatrix, toLog, tokenHistory, tokenParts, typicalError, type RawMatrix, type Token } from "./scenario";
 import type { RevenueRow } from "./revenue";
 import { exclusionReason } from "./selection";
-import { basis, triggerText, type HorizonStats } from "./signals";
+import { perpTakerFee } from "./hl/client";
+import { basis, netVerdict, triggerText, type HorizonStats } from "./signals";
 import { averageEntry, inBucket, positionLines, turnover, type LeaderRow, type TrackedPosition } from "./smartmoney";
 import { topTakers, type Order } from "./tape";
 import { exposureSplit, liquidatedBy, pnlAfter } from "./wallet";
@@ -164,5 +165,36 @@ describe("prédictions", () => {
     expect(priceAtSurvival(d, 0.9)!).toBeCloseTo(80 + (0.05 / 0.45) * 20, 9);
     expect(priceAtSurvival(d, 0.1)).toBe(120);
     expect(priceAtSurvival(d, 0.05)).toBeNull();
+  });
+});
+
+describe("résultat net d'un signal", () => {
+  const net = (over = {}) => ({ side: -1 as const, price: 0.031, funding: -0.013, fees: -0.0018, slip: -0.004, mean: 0.0122, median: 0.011, ci: [0.001, 0.023] as [number, number], win: 0.58, n: 300, days: 100, live: 0, ...over });
+  const h = (over = {}): HorizonStats => ({ n: 300, net: net(over) });
+
+  it("gain établi seulement si l'intervalle ET le trade médian gagnent", () => {
+    expect(netVerdict(h(), 60)).toMatchObject({ tone: "positive", significant: true, text: "Gain net établi, vendre, couvert en BTC : +1.22 % par trade (entre +0.10 % et +2.30 %)" });
+    expect(netVerdict(h({ ci: [-0.001, 0.025] }), 60)).toMatchObject({ tone: "neutral", significant: false });
+    expect(netVerdict(h({ median: -0.002 }), 60).significant).toBe(false);
+  });
+  it("perdant dans les deux sens", () => {
+    const v = netVerdict(h({ side: 1, mean: -0.006, median: -0.004, ci: [-0.009, -0.003] }), 60, null);
+    expect(v.tone).toBe("negative");
+    expect(v.text).toContain("Perdant dans les deux sens. Le moins mauvais, acheter :");
+  });
+  it("mêmes garde-fous que le verdict, et calcul partiel annoncé", () => {
+    expect(netVerdict(h({ n: 19 }), 60).text).toContain("épisodes");
+    expect(netVerdict(h({ days: 19 }), 60).text).toContain("jours");
+    expect(netVerdict(h(), 2).text).toContain("non généralisable");
+    expect(netVerdict({ n: 300, net_cover: 0.426 }, 60).text).toBe("Calcul en cours : funding relevé pour 42 % des épisodes");
+    expect(netVerdict({ n: 300 }, 60).tone).toBe("unknown");
+  });
+});
+
+describe("frais HIP-3", () => {
+  it("barème officiel, growth mode compris", () => {
+    expect(perpTakerFee({}, "")).toBe(0.00045);
+    expect(perpTakerFee({ growthMode: "enabled", deployerFeeScale: "1.0" }, "xyz")).toBeCloseTo(0.00009, 9);
+    expect(perpTakerFee({ deployerFeeScale: "0.5" }, "io")).toBeCloseTo(0.000675, 9);
   });
 });

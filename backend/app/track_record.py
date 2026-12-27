@@ -47,6 +47,13 @@ Trois choix revus en décembre 2026, après relecture des données brutes :
    repérées dans les cours, retirées de l'indice, et les alertes voisines ne
    sont pas mesurées (cf. without_splits).
 
+8. Le RÉSULTAT NET suppose un trade ouvert à la première alerte du jour et fermé
+   à l'horizon, au marché : écart de prix, moins le funding réellement payé,
+   les frais et le glissement. Les cryptos sont couvertes en BTC (quatre ordres,
+   donc quatre fois les frais), les marchés HIP-3 ne le sont pas. Le sens
+   retenu est le meilleur des deux APRÈS COUP : un résultat positif n'a de
+   valeur que si son intervalle exclut zéro (cf. _net).
+
 Coût maîtrisé : une alerte n'est recalculée que lorsqu'un nouvel horizon arrive
 à maturité (au plus 3 fois), et chaque passe est bornée en nombre de coins.
 """
@@ -60,7 +67,8 @@ import time
 from bisect import bisect_left
 from typing import Any
 
-from . import config, db
+from . import config, db, trade_costs
+from .models import TAKER_FEE
 
 logger = logging.getLogger(__name__)
 
@@ -103,11 +111,24 @@ SPLIT_RATIO = 1.8
 # CPU : le résumé est recalculé par le cycle et servi depuis kv.
 SUMMARY_EVERY_MS = 2 * 3600_000
 # 3 : première alerte du jour ; 4 : divisions d'actions écartées ; 5 : dispersion, mois, règles
-SUMMARY_VERSION = 5
+# 6 : résultat net des coûts
+SUMMARY_VERSION = 6
 _SUMMARY_KEY = "track_record_summary"
 _SUMMARY_CLAIM = "track_record_summary_claim"
 # {"cursors": {marché: prochaine heure}, "splits": {marché: [heures]}}
 _INDEX_KEY = "market_hours_cursors"
+
+# --- Funding réellement payé ---
+FUNDING_PAGE = 500  # paiements horaires par réponse de l'API
+FUNDING_EVERY_MS = 10 * 60_000
+# Pages par passe : 45 de poids chacune, sur 1 200 par minute.
+FUNDING_PAGES_PER_PASS = 6
+# Deux fenêtres séparées de moins de 12 jours coûtent moins cher en une requête.
+FUNDING_MERGE_H = 288
+_FUNDING_CLAIM = "track_record_funding_claim"
+_BTC_FUNDING_KEY = "btc_funding"
+# Sous cette couverture, le net porterait sur un échantillon biaisé.
+NET_MIN_COVER = 0.9
 
 
 def segment_of(coin: str) -> str:
@@ -302,7 +323,7 @@ def resolution_for(ts: int, now_ms: int) -> dict:
     return FINE if now_ms - ts < FINE_MAX_AGE_MS else COARSE
 
 
-def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> list[dict]:
+def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None, costs: dict[str, list] | None = None) -> list[dict]:
     """Statistiques par (critère, sens) et par horizon, sur la première alerte
     du jour de chaque coin (cf. first_alerts).
 
@@ -319,6 +340,7 @@ def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> 
     for (criterion, sign, segment), items in sorted(groups.items()):
         horizons = {}
         firsts = first_alerts(items)
+        price = _pricer(segment, costs) if costs else None
         for h in HORIZONS_H:
             rets = [r[f"ret_{h}h"] for r in firsts if r.get(f"ret_{h}h") is not None]
             if not rets:
@@ -345,6 +367,8 @@ def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> 
             }
             if index and segment in index and h in INDEX_HORIZONS_H:
                 horizons[f"{h}h"].update(_vs_peers(firsts, h, index[segment]))
+            if price:
+                horizons[f"{h}h"].update(_net(firsts, h, price))
         out.append({
             "criterion": criterion,
             "sign": sign,
@@ -398,6 +422,68 @@ def _vs_peers(firsts: list[dict], h: int, index: MarketIndex) -> dict:
     }
 
 
+def _pricer(segment: str, costs: dict[str, list]):
+    """Frais et glissement d'un aller-retour sur un marché, couverture comprise."""
+    known = sorted(v[1] for c, v in costs.items() if v[1] is not None and segment_of(c) == segment)
+    # Marché retiré avant tout relevé : il était sans doute peu liquide.
+    fallback = known[int(0.9 * (len(known) - 1))] if known else 0.0
+    btc = (costs.get(MARKET) or [TAKER_FEE, 0.0, 0])[1] or 0.0
+
+    def price(r: dict) -> tuple[float, float, bool]:
+        fee, usual, _n = costs.get(r["coin"]) or (TAKER_FEE, None, 0)
+        live = r.get("slip")
+        slip = live if live is not None else usual if usual is not None else fallback
+        if segment == "crypto":
+            return 2 * fee + 2 * TAKER_FEE, slip + btc, live is not None
+        return 2 * fee, slip, live is not None
+
+    return price
+
+
+def _net(firsts: list[dict], h: int, price) -> dict:
+    """Ce qu'il reste d'un trade ouvert à la première alerte, dans le meilleur sens.
+
+    Choisir le sens après coup flatte le résultat : c'est un test bilatéral, donc
+    à lire avec l'intervalle à 95 %, jamais sur la seule moyenne.
+    """
+    pts, total, live = [], 0, 0
+    for r in firsts:
+        ret, ref, fund = r.get(f"ret_{h}h"), r.get(f"btc_{h}h"), r.get(f"fund_{h}h")
+        if ret is None or ref is None or r["coin"] == MARKET:
+            continue
+        total += 1
+        if fund is None:
+            continue
+        fee, slip, at_alert = price(r)
+        live += at_alert
+        pts.append((int(r["ts"]) // DAY_MS, ret - ref, fund, fee, slip))
+    if not total:
+        return {}
+    if len(pts) < NET_MIN_COVER * total:
+        return {"net_cover": round(len(pts) / total, 3)}
+    avg = lambda i: statistics.fmean(p[i] for p in pts)  # noqa: E731
+    side = 1 if avg(1) - avg(2) >= 0 else -1
+    nets = [(d, side * (x - f) - fee - slip) for d, x, f, fee, slip in pts]
+    xs = [x for _, x in nets]
+    return {
+        "net": {
+            "side": side,
+            "price": round(side * avg(1), 6),
+            # Funding positif : l'acheteur paie, le vendeur encaisse.
+            "funding": round(-side * avg(2), 6),
+            "fees": round(-avg(3), 6),
+            "slip": round(-avg(4), 6),
+            "mean": round(statistics.fmean(xs), 6),
+            "median": round(statistics.median(xs), 6),
+            "ci": block_interval(nets),
+            "win": round(sum(1 for x in xs if x > 0) / len(xs), 4),
+            "n": len(xs),
+            "days": len({d for d, _ in nets}),
+            "live": round(live / len(xs), 3),
+        }
+    }
+
+
 def _spread(points: list[tuple[int, float]]) -> dict:
     """Ce que la moyenne cache : dispersion des épisodes et stabilité dans le temps."""
     xs = sorted(x for _, x in points)
@@ -439,6 +525,8 @@ async def maybe_process(client, now_ms: int | None = None) -> dict | None:
     info = await _process_outcomes(client, now_ms)
     try:
         info.update(await refresh_index(client, now_ms))
+        if db.try_claim(_FUNDING_CLAIM, now_ms, FUNDING_EVERY_MS):
+            info.update(await refresh_funding(client, now_ms))
         if db.try_claim(_SUMMARY_CLAIM, now_ms, SUMMARY_EVERY_MS):
             store_summary(now_ms)
             info["summary"] = True
@@ -543,6 +631,103 @@ async def refresh_index(client, now_ms: int, batch: int = INDEX_COINS_PER_PASS) 
     return {"index_coins": len(chosen) - len(failed), "index_failed": failed, "index_left": len(due) - len(chosen)}
 
 
+def funding_spans(ts_list: list[int]) -> list[tuple[int, int]]:
+    """Plages d'heures [début, fin[ à télécharger pour couvrir 24 h après chaque alerte."""
+    spans: list[tuple[int, int]] = []
+    for ts in sorted(ts_list):
+        lo = ts // HOUR_MS + 1
+        hi = lo + max(HORIZONS_H)
+        if spans and lo - spans[-1][1] <= FUNDING_MERGE_H:
+            spans[-1] = (spans[-1][0], max(hi, spans[-1][1]))
+        else:
+            spans.append((lo, hi))
+    return spans
+
+
+def funding_paid(rates: dict[int, float], ts: int, h: int) -> float | None:
+    """Funding payé par un acheteur pendant les `h` paiements qui suivent `ts`.
+    None s'il en manque un : un trou compté pour zéro fausserait les extrêmes."""
+    first = ts // HOUR_MS + 1
+    hours = [rates.get(k) for k in range(first, first + h)]
+    return None if any(x is None for x in hours) else math.fsum(hours)
+
+
+async def _funding(client, coin: str, lo: int, hi: int) -> dict[int, float]:
+    """{heure: taux} sur [lo, hi[, page par page."""
+    out: dict[int, float] = {}
+    while lo < hi:
+        page = await client.get_funding_history(coin, lo * HOUR_MS, hi * HOUR_MS - 1)
+        for p in page:
+            out[int(p["time"]) // HOUR_MS] = float(p["fundingRate"])
+        if len(page) < FUNDING_PAGE:
+            break
+        lo = max(out) + 1
+    return out
+
+
+async def refresh_funding(client, now_ms: int, pages: int = FUNDING_PAGES_PER_PASS) -> dict:
+    """Funding payé après les alertes de quelques marchés, `pages` requêtes au plus."""
+    ripe = now_ms - (max(HORIZONS_H) + 1) * HOUR_MS
+    since = now_ms - LOOKBACK_DAYS * DAY_MS
+    by_coin: dict[str, list[dict]] = {}
+    for r in db.outcomes_missing_funding(since, ripe, pages):
+        by_coin.setdefault(r["coin"], []).append(r)
+    chosen: dict[str, list[tuple[int, int]]] = {}
+    used = 0
+    for coin, rows in by_coin.items():
+        spans = funding_spans([r["ts"] for r in rows])
+        cost = sum(math.ceil((b - a) / FUNDING_PAGE) for a, b in spans)
+        if chosen and used + cost > pages:
+            break
+        chosen[coin] = spans
+        used += cost
+    if not chosen:
+        return {}
+    btc = await _btc_funding(client, since, now_ms) if any(segment_of(c) == "crypto" for c in chosen) else {}
+
+    async def load(coin: str) -> dict[int, float]:
+        if coin == MARKET:
+            return btc
+        out: dict[int, float] = {}
+        for a, b in chosen[coin]:
+            out.update(await _funding(client, coin, a, b))
+        return out
+
+    loaded = await asyncio.gather(*(load(c) for c in chosen), return_exceptions=True)
+    updates, failed = [], []
+    for coin, rates in zip(chosen, loaded):
+        if isinstance(rates, BaseException):
+            failed.append(coin)  # réessayé à la passe suivante, sans compter d'essai
+            continue
+        hedged = segment_of(coin) == "crypto"
+        for r in by_coin[coin]:
+            paid = []
+            for h in HORIZONS_H:
+                own = funding_paid(rates, r["ts"], h)
+                ref = funding_paid(btc, r["ts"], h) if hedged else 0.0
+                paid.append(None if own is None or ref is None else own - ref)
+            updates.append((*paid, r["alert_id"]))
+    db.set_outcome_funding(updates)
+    return {"funding_coins": len(chosen) - len(failed), "funding_alerts": len(updates), "funding_failed": failed, "funding_pages": used}
+
+
+async def _btc_funding(client, since_ms: int, now_ms: int) -> dict[int, float]:
+    """Funding horaire du BTC, gardé en kv : il sert de couverture à toutes les cryptos."""
+    stored = db.kv_get(_BTC_FUNDING_KEY)
+    first, rates = (stored[1]["first"], list(stored[1]["rates"])) if stored else (since_ms // HOUR_MS, [])
+    end = now_ms // HOUR_MS
+    if first + len(rates) < end:
+        new = await _funding(client, MARKET, first + len(rates), end + 1)
+        for k in range(first + len(rates), end + 1):
+            if k > max(new, default=0):
+                break
+            rates.append(new.get(k))
+        keep = max(0, since_ms // HOUR_MS - first)
+        first, rates = first + keep, rates[keep:]
+        db.kv_set(_BTC_FUNDING_KEY, now_ms, {"first": first, "rates": rates})
+    return {first + i: x for i, x in enumerate(rates) if x is not None}
+
+
 async def _candles(client, coin: str, interval: str, lo: int, hi: int) -> list[tuple[int, float]]:
     raw = await client.get_candles(coin, interval, lo, hi)
     return sorted((int(c["t"]), float(c["o"])) for c in raw if c.get("o") is not None)
@@ -570,7 +755,7 @@ def compute_summary(now_ms: int) -> dict:
     return {
         "version": SUMMARY_VERSION,
         "ts": now_ms,
-        "groups": aggregate(without_splits(rows, splits), {s: MarketIndex(v) for s, v in hours.items()}),
+        "groups": aggregate(without_splits(rows, splits), {s: MarketIndex(v) for s, v in hours.items()}, trade_costs.current()),
         "outcomes": len(rows),
         # {marché: [horodatages]} : pour pouvoir vérifier ce qui a été écarté.
         "splits": {c: [h * HOUR_MS for h in hs] for c, hs in splits.items()},

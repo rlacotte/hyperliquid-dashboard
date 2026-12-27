@@ -16,6 +16,25 @@ import type { Alert, Criterion } from "./types";
 
 export type HorizonKey = "1h" | "4h" | "24h";
 
+/** Un trade ouvert au marché à la première alerte et fermé à l'horizon, en fraction du montant. */
+export interface NetResult {
+  /** Meilleur des deux sens, choisi après coup : 1 acheter, −1 vendre. */
+  side: 1 | -1;
+  price: number;
+  /** Positif : encaissé. */
+  funding: number;
+  fees: number;
+  slip: number;
+  mean: number;
+  median: number;
+  ci: [number, number] | null;
+  win: number;
+  n: number;
+  days: number;
+  /** Part des épisodes dont le glissement a été relevé au moment de l'alerte. */
+  live: number;
+}
+
 /** Toutes les statistiques portent sur la première alerte du jour de chaque coin. */
 export interface HorizonStats {
   /** Épisodes mesurés, BTC compris. */
@@ -39,6 +58,10 @@ export interface HorizonStats {
   diff_ci?: [number, number] | null;
   /** Centiles 5, 25, 75 et 95 des épisodes, sur la même base que le verdict. */
   spread?: [number, number, number, number];
+  /** Absent tant que le funding d'au moins 90 % des épisodes n'est pas relevé. */
+  net?: NetResult;
+  /** Part des épisodes dont le funding est déjà relevé, tant que `net` manque. */
+  net_cover?: number;
   /** [mois « 2026-11 », épisodes, écart moyen]. */
   months?: [string, number, number][];
 }
@@ -202,4 +225,25 @@ export function basis(h: HorizonStats): { mean: number; ci: [number, number] | n
   }
   if (h.mean_vs_btc == null || !h.n_vs_btc) return null;
   return { mean: h.mean_vs_btc, ci: h.excess_ci ?? null, n: h.n_vs_btc, days: h.n_days ?? 0, median: null, peers: false };
+}
+
+/**
+ * Reste-t-il un gain une fois tout payé ? Mêmes garde-fous que `verdict`.
+ *
+ * Le sens étant choisi après coup, une moyenne positive ne prouve rien : seul un
+ * intervalle qui exclut zéro compte, et l'épisode médian doit aussi gagner.
+ */
+export function netVerdict(h: HorizonStats | undefined, coins: number, benchmark: string | null = "BTC"): Verdict {
+  const unknown = (text: string): Verdict => ({ tone: "unknown", text, significant: false });
+  if (h?.net_cover !== undefined && !h.net) return unknown(`Calcul en cours : funding relevé pour ${Math.floor(h.net_cover * 100)} % des épisodes`);
+  const n = h?.net;
+  if (!n) return unknown("Pas encore de mesure");
+  if (coins < MIN_COINS) return unknown(`Concentré sur ${coins} coin${coins > 1 ? "s" : ""} : non généralisable`);
+  if (n.n < MIN_CLUSTERS) return unknown(`Trop peu d'épisodes (${n.n})`);
+  if (n.days < MIN_DAYS || !n.ci) return unknown(`Trop peu de jours distincts (${n.days})`);
+  const range = `${pct(n.mean)} par trade (entre ${pct(n.ci[0])} et ${pct(n.ci[1])})`;
+  const how = `${n.side > 0 ? "acheter" : "vendre"}${benchmark ? `, couvert en ${benchmark}` : ""}`;
+  if (n.ci[0] > 0 && n.median > 0) return { tone: "positive", text: `Gain net établi, ${how} : ${range}`, significant: true };
+  if (n.ci[1] < 0) return { tone: "negative", text: `Perdant dans les deux sens. Le moins mauvais, ${how} : ${range}`, significant: true };
+  return { tone: "neutral", text: `Pas de gain net établi, ${how} : ${range}`, significant: false };
 }

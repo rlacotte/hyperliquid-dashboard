@@ -1,6 +1,6 @@
-import { basis, triggerText, verdict, type AlertRule, type HorizonKey, type HorizonStats, type TrackGroup } from "../../signals";
+import { basis, netVerdict, triggerText, verdict, type AlertRule, type HorizonKey, type HorizonStats, type TrackGroup } from "../../signals";
 import { colorPct } from "../../format";
-import { Block, IntervalBar, Note } from "../Detail";
+import { Block, Fact, IntervalBar, Note } from "../Detail";
 
 const ORDER: HorizonKey[] = ["1h", "4h", "24h"];
 const pct = (v: number | null | undefined, digits = 2) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(digits)}\u00a0%`);
@@ -15,6 +15,8 @@ export function SignalDetail({ g, h, rules }: { g: TrackGroup; h: HorizonKey; ru
   const cur = g.horizons[h];
   const months = cur?.months ?? [];
   const top = Math.max(0.001, ...months.map((m) => Math.abs(m[2])));
+  const net = cur?.net;
+  const nv = netVerdict(cur, g.coins, benchmark);
   const trigger = triggerText(g.criterion, g.sign, rules);
 
   return (
@@ -46,6 +48,47 @@ export function SignalDetail({ g, h, rules }: { g: TrackGroup; h: HorizonKey; ru
           <p className="text-[11px] text-gray-600">
             À 4 h et 24 h : face {benchmark ? "aux autres cryptos" : "aux autres marchés HIP-3"}. À 1 h : {benchmark ? "face au BTC" : "rendement brut"}. ● : écart établi.
           </p>
+        </Block>
+        <Block title={`Ce qu'il en reste après coûts, à +${h}`}>
+          {net ? (
+            <>
+              <Fact label={`${net.side > 0 ? "Acheter" : "Vendre"} à l'alerte${benchmark ? `, ${net.side > 0 ? "vendre" : "acheter"} autant de ${benchmark}` : ", sans couverture"}`} tone={colorPct(net.price)}>
+                {pct(net.price)}
+              </Fact>
+              <Fact label={net.funding >= 0 ? "Funding encaissé" : "Funding payé"} tone={colorPct(net.funding)}>
+                {pct(net.funding)}
+              </Fact>
+              <Fact label={`Frais, ${benchmark ? "4" : "2"} ordres au marché`} tone={colorPct(net.fees)}>
+                {pct(net.fees)}
+              </Fact>
+              <Fact label="Glissement, aller-retour" tone={colorPct(net.slip)}>
+                {pct(net.slip)}
+              </Fact>
+              <div className="border-t border-bg-border pt-1">
+                <Fact label="Net moyen par trade" tone={colorPct(net.mean)}>
+                  {pct(net.mean)}
+                </Fact>
+                {net.ci && (
+                  <Fact label="Intervalle à 95 %">
+                    {pct(net.ci[0])} à {pct(net.ci[1])}
+                  </Fact>
+                )}
+                <Fact label="Trade médian" tone={colorPct(net.median)}>
+                  {pct(net.median)}
+                </Fact>
+                <Fact label="Trades gagnants">{Math.round(net.win * 100)}&nbsp;%</Fact>
+              </div>
+              <p className={`text-[11px] ${nv.tone === "positive" ? "text-green-400" : nv.tone === "negative" ? "text-red-400" : "text-gray-500"}`}>
+                {nv.text.split(/,| :|\./)[0]}
+                {nv.tone === "neutral" && " : l'intervalle contient zéro ou le trade médian perd"}.
+              </p>
+              {net.live < 0.5 && (
+                <p className="text-[11px] text-gray-600">Glissement habituel du marché pour {Math.round((1 - net.live) * 100)}&nbsp;% des trades : juste après un choc, il est plus élevé.</p>
+              )}
+            </>
+          ) : (
+            <p className="text-gray-500">{nv.text}.</p>
+          )}
         </Block>
         {months.length > 0 && (
           <Block title={`Mois par mois, à +${h}`}>

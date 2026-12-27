@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { usePolling } from "../hooks/usePolling";
-import { signalLabel, verdict, MIN_CLUSTERS, MIN_COINS, MIN_DAYS, type AlertRule, type HorizonKey, type TrackGroup } from "../signals";
+import { netVerdict, signalLabel, verdict, MIN_CLUSTERS, MIN_COINS, MIN_DAYS, type AlertRule, type HorizonKey, type TrackGroup } from "../signals";
 import { colorPct, fmtAgo } from "../format";
 import { InfoTip } from "../components/InfoTip";
 import { Chevron, DetailRow, rowToggle } from "../components/Detail";
@@ -74,7 +74,12 @@ export function SignalsPage() {
               d'échelle d'un coup sans que personne ne gagne ni ne perde. Les alertes concernées ne sont pas mesurées.
             </li>
           )}
-          <li>Frais, funding et glissement ne sont pas déduits : un écart mesuré n'est pas un gain réalisable.</li>
+          <li>
+            <span className="text-gray-300">Net des coûts</span> : ce qui reste d'un trade d'environ 6 000 $, ouvert au marché à la première alerte et fermé à
+            l'horizon, une fois payés les frais au tarif de base, le funding et le glissement. Les cryptos sont couvertes par la position inverse sur le BTC,
+            les marchés HIP-3 ne le sont pas. Le sens affiché est le meilleur des deux, choisi après coup : sans ●, un chiffre positif ne prouve rien. Le
+            glissement est relevé au moment de l'alerte depuis le 27 décembre 2026 ; avant, c'est la valeur habituelle du marché, sans doute trop basse.
+          </li>
           <li>Source : bougies Hyperliquid, indépendantes des interruptions passées de notre collecte. Rattrapage progressif de l'historique.</li>
         </ul>
       </section>
@@ -96,10 +101,13 @@ export function SignalsPage() {
                 <Th secondary help="Part des épisodes où le prix a monté sur l'horizon.">Hausse</Th>
                 <Th secondary help="Rendement moyen du coin après la première alerte du jour.">Moyen</Th>
                 <Th secondary help="Plus robuste que la moyenne aux mouvements extrêmes.">Médian</Th>
-                <Th help="Crypto : rendement du coin moins celui du BTC sur la même fenêtre, en moyenne après la première alerte du jour. HIP-3 : rendement brut (pas de référence commune à des actions, de l'or et des devises).">vs réf.</Th>
+                <Th secondary help="Crypto : rendement du coin moins celui du BTC sur la même fenêtre, en moyenne après la première alerte du jour. HIP-3 : rendement brut (pas de référence commune à des actions, de l'or et des devises).">vs réf.</Th>
                 <Th secondary help="Crypto : part des épisodes où le coin a fait mieux que le BTC. HIP-3 : part des épisodes en hausse.">Bat la réf.</Th>
                 <Th secondary help="Écart moyen aux autres marchés au même moment, après la première alerte du jour. C'est la base du verdict à 4 h et 24 h.">
                   vs autres marchés
+                </Th>
+                <Th help="Ce qui reste par trade après frais, funding et glissement, dans le meilleur des deux sens (choisi après coup). ● : résultat établi. Cliquez une ligne pour le détail.">
+                  Net
                 </Th>
                 <Th align="left" last>
                   Verdict
@@ -122,6 +130,7 @@ export function SignalsPage() {
 function GroupRow({ g, h, rules, open, onToggle }: { g: TrackGroup; h: HorizonKey; rules: Record<string, AlertRule> | undefined; open: boolean; onToggle: () => void }) {
   const s = g.horizons[h] ?? { n: 0 };
   const v = verdict(s, g.coins, g.benchmark === undefined ? "BTC" : g.benchmark);
+  const net = netVerdict(s, g.coins, g.benchmark === undefined ? "BTC" : g.benchmark);
   const tone =
     v.tone === "positive" ? "text-green-400" : v.tone === "negative" ? "text-red-400" : v.tone === "neutral" ? "text-gray-300" : "text-gray-600";
   return (
@@ -151,7 +160,7 @@ function GroupRow({ g, h, rules, open, onToggle }: { g: TrackGroup; h: HorizonKe
       <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_up)}</td>
       <td className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums ${s.mean === undefined ? "text-gray-600" : colorPct(s.mean)}`}>{pct(s.mean)}</td>
       <td className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums ${s.median === undefined ? "text-gray-600" : colorPct(s.median)}`}>{pct(s.median)}</td>
-      <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc == null ? "text-gray-600" : colorPct(s.mean_vs_btc)}`}>
+      <td className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc == null ? "text-gray-600" : colorPct(s.mean_vs_btc)}`}>
         {pct(s.mean_vs_btc)}
       </td>
       <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_beat_btc)}</td>
@@ -161,13 +170,26 @@ function GroupRow({ g, h, rules, open, onToggle }: { g: TrackGroup; h: HorizonKe
       >
         {pct(s.diff)}
       </td>
+      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums" title={net.text}>
+        {s.net ? (
+          <>
+            <div className={`font-semibold ${net.tone === "positive" ? "text-green-400" : net.tone === "negative" ? "text-red-400" : "text-gray-400"}`}>
+              {net.significant && <span className="mr-1 text-[10px]">●</span>}
+              {pct(s.net.mean)}
+            </div>
+            <div className="text-[11px] text-gray-600">{s.net.side > 0 ? "acheter" : "vendre"}</div>
+          </>
+        ) : (
+          <span className="text-gray-600">{s.net_cover !== undefined ? `${Math.floor(s.net_cover * 100)} %…` : "—"}</span>
+        )}
+      </td>
       <td className={`px-3 py-2 text-xs ${tone}`}>
         {v.significant && <span className="mr-1">●</span>}
         {v.text}
       </td>
     </tr>
     {open && (
-      <DetailRow colSpan={9}>
+      <DetailRow colSpan={10}>
         <SignalDetail g={g} h={h} rules={rules} />
       </DetailRow>
     )}
