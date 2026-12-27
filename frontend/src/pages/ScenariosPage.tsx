@@ -27,6 +27,7 @@ import {
   toLog,
   toPct,
   tokenHistory,
+  typicalError,
   weightedQuantile,
   type Band,
   type Leg,
@@ -164,6 +165,7 @@ export function ScenariosPage() {
         R={R}
         H={H}
         horizonLabel={horizonLabel}
+        error={t.isBtc ? null : typicalError(panel, cal, H)}
         history={t.isBtc ? null : tokenHistory(matrix, panel, cal, H, coin)}
         steps={[-40, -20, 0, 20, 50].filter((s) => s >= range.min && s <= range.max)}
       />

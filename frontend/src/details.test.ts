@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { arbPlan, buildArbRows } from "./funding";
 import type { Distribution } from "./outcomes";
 import { impliedMedian, priceAtSurvival } from "./outcomes";
-import { buildPanel, calibrate, parseMatrix, toLog, tokenHistory, tokenParts, type RawMatrix, type Token } from "./scenario";
+import { buildPanel, calibrate, parseMatrix, toLog, tokenHistory, tokenParts, typicalError, type RawMatrix, type Token } from "./scenario";
 import type { RevenueRow } from "./revenue";
 import { exclusionReason } from "./selection";
 import { basis, triggerText, type HorizonStats } from "./signals";
@@ -70,6 +70,21 @@ describe("scénarios", () => {
     expect(p.fromDrift).toBeLessThan(0);
   });
 
+  it("un token qui dépasse toujours la prévision n'en déplace pas la fourchette", () => {
+    const W = 200;
+    let seed = 7;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 1200;
+    const btc = Array.from({ length: W }, noise);
+    const coins = [{ c: "BTC", r: btc }, ...Array.from({ length: 30 }, (_, k) => ({ c: `C${k}`, r: btc.map((x) => 0.9 * x + noise() + (k === 0 ? 250 : 0)) }))];
+    const m = parseMatrix({ ts: 0, anchor_day: 20_000, weeks: W, coins } as RawMatrix);
+    const panel = buildPanel(m, 26, 0);
+    const cal = calibrate(panel, 26);
+    const e = typicalError(panel, cal, 26)!;
+    expect(e.p10).toBeLessThan(0); // la prévision reste dans la fourchette…
+    expect(e.p90).toBeGreaterThan(0);
+    expect(typicalError(panel.slice(0, 2), cal, 26)).toBeNull(); // …et rien n'est annoncé sur trop peu de cas
+  });
+
   it("erreurs passées d'un token : nulles quand il suit exactement le modèle", () => {
     const W = 150;
     const btc = Array.from({ length: W }, (_, i) => Math.round(400 * Math.sin(i / 3)));
@@ -80,7 +95,11 @@ describe("scénarios", () => {
     const h = tokenHistory(m, panel, calibrate(panel, 13), 13, "C5")!;
     expect(h.windows).toBeGreaterThan(50);
     expect(h.independent).toBeLessThan(h.windows / 5);
-    expect(Math.abs(h.error.p90)).toBeLessThan(0.01);
+    expect(Math.abs(h.medianError)).toBeLessThan(0.01);
+    const e = typicalError(panel, calibrate(panel, 13), 13)!;
+    expect(e.tokens).toBe(20);
+    expect(Math.abs(e.p10)).toBeLessThan(0.01);
+    expect(e.p90).toBeGreaterThanOrEqual(e.p10);
     expect(h.rightSide).toBeGreaterThan(0.95);
     expect(tokenHistory(m, panel, calibrate(panel, 13), 13, "ABSENT")).toBeNull();
   });

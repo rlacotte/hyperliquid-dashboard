@@ -3,7 +3,7 @@ import { fmtMultiple, holdersShare, revenueTrend, type RevenueRow } from "../../
 import { FACTOR_LABELS, WEIGHTS, type Scored } from "../../selection";
 import { Block, Fact, Note } from "../Detail";
 
-const fmtScore = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`;
+const fmtScore = (v: number) => (Math.abs(v) < 0.005 ? "0.00" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`);
 
 export function RevenueDetail({ row, scored, excluded, mcap, fdv }: { row: RevenueRow; scored: Scored | undefined; excluded: string | null; mcap: number | null; fdv: number | null }) {
   const annual = (row.rev_30d * 365) / 30;

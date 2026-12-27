@@ -4,11 +4,19 @@ import { Block, Fact, Note } from "../Detail";
 
 const pc = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(Math.abs(x) < 0.0995 ? 1 : 0)}\u00a0%`;
 
-export function ScenarioDetail({ t, model, R, H, horizonLabel, history, steps }: { t: Token; model: Model; R: number; H: number; horizonLabel: string; history: TokenHistory | null; steps: number[] }) {
+export function ScenarioDetail({ t, model, R, H, horizonLabel, history, error, steps }: {
+  t: Token;
+  model: Model;
+  R: number;
+  H: number;
+  horizonLabel: string;
+  history: TokenHistory | null;
+  error: { p10: number; p90: number; tokens: number } | null;
+  steps: number[];
+}) {
   const parts = tokenParts(t, R, H);
   const btc = toPct(R);
-  // Erreurs passées appliquées à la prévision du jour.
-  const range = history ? ([(1 + parts.total) * (1 + history.error.p10) - 1, (1 + parts.total) * (1 + history.error.p90) - 1] as const) : null;
+  const range = error ? ([(1 + parts.total) * (1 + error.p10) - 1, (1 + parts.total) * (1 + error.p90) - 1] as const) : null;
   if (t.isBtc) return <Note>Le BTC est l'hypothèse de départ : sa performance est celle que vous choisissez avec le curseur.</Note>;
   return (
     <section className="space-y-4 text-xs text-gray-400">
@@ -35,7 +43,7 @@ export function ScenarioDetail({ t, model, R, H, horizonLabel, history, steps }:
           {steps.map((s) => {
             const total = tokenParts(t, toLog(s / 100), H).total;
             return (
-              <Fact key={s} label={`BTC ${pc(s / 100)}`} tone={colorPct(total)}>
+              <Fact key={s} label={`BTC ${s > 0 ? "+" : s < 0 ? "−" : ""}${Math.abs(s)}\u00a0%`} tone={colorPct(total)}>
                 {pc(total)}
               </Fact>
             );
@@ -49,12 +57,17 @@ export function ScenarioDetail({ t, model, R, H, horizonLabel, history, steps }:
       </Note>
       {history ? (
         <Note>
-          <span className="text-gray-300">Erreurs passées sur ce token.</span> Méthode rejouée sur {history.windows} périodes de {horizonLabel} qui se recouvrent, soit environ {history.independent} indépendante
-          {history.independent > 1 ? "s" : ""}, en supposant le BTC connu. Le token a fini du côté prévu (hausse ou baisse) {Math.round(history.rightSide * 100)}&nbsp;% du temps.
-          {history.independent < 4 && " C'est trop peu pour s'y fier."}
+          <span className="text-gray-300">Passé de ce token.</span> Méthode rejouée sur {history.windows} périodes de {horizonLabel} qui se recouvrent, soit environ {history.independent} indépendante
+          {history.independent > 1 ? "s" : ""}, en supposant le BTC connu. Le token a fini du côté prévu (hausse ou baisse) {Math.round(history.rightSide * 100)}&nbsp;% du temps, et son résultat médian a {history.medianError >= 0 ? "dépassé la" : "été en dessous de la"} prévision de{" "}
+          {pc(Math.abs(history.medianError)).slice(1)}.{history.independent < 4 && " C'est trop peu de périodes pour en tirer une règle."}
         </Note>
       ) : (
-        <Note>Trop peu d'historique pour rejouer la méthode sur ce token : la prévision n'a pas de marge d'erreur mesurée.</Note>
+        <Note>Trop peu d'historique pour rejouer la méthode sur ce token : elle n'a pas été vérifiée ici.</Note>
+      )}
+      {error && (
+        <Note>
+          <span className="text-gray-300">Fourchette.</span> Elle vient des erreurs passées de la méthode sur {error.tokens} tokens, en supposant le BTC connu. L'incertitude sur le BTC lui-même s'y ajoute.
+        </Note>
       )}
     </section>
   );

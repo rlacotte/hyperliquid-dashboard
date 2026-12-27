@@ -544,15 +544,42 @@ export interface TokenHistory {
   windows: number;
   /** Équivalent en périodes sans recouvrement. */
   independent: number;
-  /** Écart entre réalisé et prévu (rendement simple) : centiles 10, 50 et 90. */
-  error: { p10: number; p50: number; p90: number };
+  /** Écart médian entre réalisé et prévu (rendement simple). */
+  medianError: number;
   /** Part des périodes où le token a fini du côté prévu (hausse ou baisse). */
   rightSide: number;
 }
 
+/** Prévision et réalisé, en log, du k-ième token d'une période passée. */
+function replay(w: PastWindow, k: number, bBar: number, aBar: number, cal: Calibration, H: number): { mu: number; real: number } {
+  const { betaAdj, driftAdj } = adjust(w.beta[k], w.drift[k], bBar, aBar, cal);
+  return { mu: driftAdj * H + betaAdj * w.R, real: w.real[k] };
+}
+
 /**
- * La méthode rejouée sur CE token, BTC supposé connu : de combien s'est-elle
- * trompée ? Même calibration qu'aujourd'hui, donc estimée sur les mêmes périodes :
+ * De combien la méthode se trompe sur UN token : centiles 10 et 90 de l'écart
+ * réalisé/prévu, tous tokens et toutes périodes confondus. Les erreurs d'un seul
+ * token ne suffisent pas : HYPE n'a que 3 périodes de 6 mois, toutes en forte
+ * hausse, et sa fourchette ne contenait même pas la prévision.
+ */
+export function typicalError(panel: PastWindow[], cal: Calibration, H: number): { p10: number; p90: number; tokens: number } | null {
+  const err: number[] = [];
+  const seen = new Set<number>();
+  for (const w of panel) {
+    const bBar = mean(w.beta), aBar = mean(w.drift);
+    for (let k = 0; k < w.idx.length; k++) {
+      const { mu, real } = replay(w, k, bBar, aBar, cal, H);
+      err.push(real - mu);
+      seen.add(w.idx[k]);
+    }
+  }
+  if (err.length < 200) return null;
+  const flat = err.map(() => 1);
+  return { p10: toPct(weightedQuantile(err, flat, 0.1)), p90: toPct(weightedQuantile(err, flat, 0.9)), tokens: seen.size };
+}
+
+/**
+ * La méthode rejouée sur CE token, BTC supposé connu. Même calibration qu'aujourd'hui, donc estimée sur les mêmes périodes :
  * l'erreur réelle à venir est plutôt un peu plus grande.
  */
 export function tokenHistory(m: Matrix, panel: PastWindow[], cal: Calibration, H: number, coin: string): TokenHistory | null {
@@ -564,20 +591,17 @@ export function tokenHistory(m: Matrix, panel: PastWindow[], cal: Calibration, H
   for (const w of panel) {
     const k = w.idx.indexOf(i);
     if (k < 0) continue;
-    const { betaAdj, driftAdj } = adjust(w.beta[k], w.drift[k], mean(w.beta), mean(w.drift), cal);
-    const mu = driftAdj * H + betaAdj * w.R;
-    err.push(w.real[k] - mu);
-    if (mu > 0 === w.real[k] > 0) right++;
+    const { mu, real } = replay(w, k, mean(w.beta), mean(w.drift), cal, H);
+    err.push(real - mu);
+    if (mu > 0 === real > 0) right++;
     if (first < 0) first = w.s;
     last = w.s;
   }
   if (err.length === 0) return null;
-  const flat = err.map(() => 1);
-  const q = (p: number) => toPct(weightedQuantile(err, flat, p));
   return {
     windows: err.length,
     independent: Math.max(1, Math.floor((last - first + H) / H)),
-    error: { p10: q(0.1), p50: q(0.5), p90: q(0.9) },
+    medianError: toPct(weightedQuantile(err, err.map(() => 1), 0.5)),
     rightSide: right / err.length,
   };
 }

@@ -55,7 +55,7 @@ export function ArbDetail({ row, feeMode, held }: { row: ArbRow; feeMode: FeeMod
           </div>
         </Block>
         <Block title={`Après frais (${feeMode === "taker" ? "ordres au marché" : "ordres limites"})`}>
-          <Fact label="Aller-retour des deux jambes">−{fmtUsd(p.fee)}</Fact>
+          <Fact label="Aller-retour des deux jambes">{fmtUsdSigned(-p.fee)}</Fact>
           {p.net.map((n) => (
             <Fact key={n.days} label={`Net après ${n.days} jour${n.days > 1 ? "s" : ""}`} tone={colorPct(n.usd)}>
               {fmtUsdSigned(n.usd)}
@@ -65,7 +65,7 @@ export function ArbDetail({ row, feeMode, held }: { row: ArbRow; feeMode: FeeMod
       </div>
       <Note>
         {held ? `Cet écart tient depuis ${held} avec cette même paire. ` : "La durée de cet écart n'est pas encore connue. "}
-        Le calcul le suppose constant, or il se referme souvent en quelques heures : plus il est grand, moins il dure. Il ignore le glissement à l'entrée et à la sortie, et le risque
+        Le calcul le suppose constant, ce que rien ne garantit : les taux sont refixés toutes les 1 à 8 h. Il ignore le glissement à l'entrée et à la sortie, et le risque
         qu'une des deux jambes soit liquidée si le prix bouge vite, car leurs marges sont séparées.
       </Note>
     </section>
