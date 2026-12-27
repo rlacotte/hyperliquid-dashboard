@@ -19,7 +19,7 @@ Trois choix de rigueur :
    signaux « baissiers » paraissent excellents. Le rendement relatif au BTC
    sur la même fenêtre isole ce que le signal apporte au-delà du marché.
 
-Deux choix revus en décembre 2026, après relecture des données brutes :
+Trois choix revus en décembre 2026, après relecture des données brutes :
 
 4. Le TÉMOIN est la moyenne des autres marchés AU MÊME MOMENT (indice horaire
    équipondéré). L'ancien — les jours ordinaires du même coin — avait deux
@@ -27,10 +27,19 @@ Deux choix revus en décembre 2026, après relecture des données brutes :
    7 novembre, contre 9 % de ses jours. Et il était biaisé : écarter les jours
    d'alerte, c'est écarter les jours de forte hausse (ou de chute), donc
    fausser la moyenne du coin. Sur des cours mélangés au hasard, où aucun
-   signal ne vaut rien, il annonçait +1,1 % après une hausse ; l'indice, −0,2 %.
+   signal ne vaut rien, il annonçait +1,1 % après une hausse.
 
 5. L'INCERTITUDE est calculée par blocs de jours : 60 coins alertés le jour où
    le marché se retourne font une observation, pas 60.
+
+6. Seule la PREMIÈRE alerte du jour compte, pour chaque coin et chaque signal.
+   Compter les 85 alertes d'un même coin serait les prendre pour 85
+   observations ; en faire la moyenne, comme avant, est un biais : un coin qui
+   continue de monter déclenche d'autres alertes, donc ses hausses sont diluées
+   et celles qui retombent pèsent plein poids. Sur des cours simulés sans aucun
+   signal, la moyenne du jour annonce −0,5 % à 24 h après une hausse et +0,4 %
+   après une chute ; la première alerte, 0. C'est aussi la seule connue en
+   temps réel : on ne sait jamais, en la recevant, si d'autres suivront.
 
 Coût maîtrisé : une alerte n'est recalculée que lorsqu'un nouvel horizon arrive
 à maturité (au plus 3 fois), et chaque passe est bornée en nombre de coins.
@@ -84,7 +93,7 @@ MIN_BLOCKS = 5
 # Agréger des dizaines de milliers d'alertes à chaque visite coûterait trop de
 # CPU : le résumé est recalculé par le cycle et servi depuis kv.
 SUMMARY_EVERY_MS = 2 * 3600_000
-SUMMARY_VERSION = 2
+SUMMARY_VERSION = 3  # 3 : première alerte du jour au lieu de la moyenne du jour
 _SUMMARY_KEY = "track_record_summary"
 _SUMMARY_CLAIM = "track_record_summary_claim"
 _INDEX_KEY = "market_hours_cursors"
@@ -248,7 +257,8 @@ def resolution_for(ts: int, now_ms: int) -> dict:
 
 
 def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> list[dict]:
-    """Statistiques par (critère, sens) et par horizon.
+    """Statistiques par (critère, sens) et par horizon, sur la première alerte
+    du jour de chaque coin (cf. first_alerts).
 
     Pour chaque groupe : effectif, part des hausses, rendement moyen et médian,
     rendement moyen RELATIF au BTC, et part des cas où le coin a fait mieux que
@@ -262,19 +272,19 @@ def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> 
     out = []
     for (criterion, sign, segment), items in sorted(groups.items()):
         horizons = {}
+        firsts = first_alerts(items)
         for h in HORIZONS_H:
-            rets = [r[f"ret_{h}h"] for r in items if r.get(f"ret_{h}h") is not None]
-            pairs = [
-                (r[f"ret_{h}h"], r[f"btc_{h}h"])
-                for r in items
-                if r.get(f"ret_{h}h") is not None and r.get(f"btc_{h}h") is not None and r["coin"] != MARKET
-            ]
+            rets = [r[f"ret_{h}h"] for r in firsts if r.get(f"ret_{h}h") is not None]
             if not rets:
                 horizons[f"{h}h"] = {"n": 0}
                 continue
-            excess = [a - b for a, b in pairs]
-            episodes = _episodes(items, h)
-            clusters = list(episodes.values())
+            # (jour, écart à la référence) : un point par épisode.
+            points = [
+                (int(r["ts"]) // DAY_MS, r[f"ret_{h}h"] - r[f"btc_{h}h"])
+                for r in firsts
+                if r.get(f"ret_{h}h") is not None and r.get(f"btc_{h}h") is not None and r["coin"] != MARKET
+            ]
+            excess = [x for _, x in points]
             horizons[f"{h}h"] = {
                 "n": len(rets),
                 "p_up": round(sum(1 for x in rets if x > 0) / len(rets), 4),
@@ -283,16 +293,11 @@ def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> 
                 "n_vs_btc": len(excess),
                 "mean_vs_btc": round(statistics.fmean(excess), 6) if excess else None,
                 "p_beat_btc": round(sum(1 for x in excess if x > 0) / len(excess), 4) if excess else None,
-                # Statistiques par grappe (coin, jour) : c'est sur elles que
-                # porte le verdict, cf. _episodes.
-                "n_clusters": len(clusters),
-                "mean_vs_btc_clusters": round(statistics.fmean(clusters), 6) if clusters else None,
-                "p_beat_btc_clusters": round(sum(1 for x in clusters if x > 0) / len(clusters), 4) if clusters else None,
-                "n_days": len({d for _, d in episodes}),
-                "excess_ci": block_interval([(d, x) for (_, d), x in episodes.items()]),
+                "n_days": len({d for d, _ in points}),
+                "excess_ci": block_interval(points),
             }
             if index and segment in index and h in INDEX_HORIZONS_H:
-                horizons[f"{h}h"].update(_vs_peers(items, h, index[segment]))
+                horizons[f"{h}h"].update(_vs_peers(firsts, h, index[segment]))
         out.append({
             "criterion": criterion,
             "sign": sign,
@@ -307,19 +312,33 @@ def aggregate(rows: list[dict], index: dict[str, MarketIndex] | None = None) -> 
     return out
 
 
-def _vs_peers(items: list[dict], h: int, index: MarketIndex) -> dict:
-    """Écart de chaque épisode à la moyenne des marchés sur la même fenêtre."""
-    by: dict[tuple[str, int], list[float]] = {}
+def first_alerts(items: list[dict]) -> list[dict]:
+    """Première alerte de chaque épisode (coin, jour UTC).
+
+    Choisie une fois pour toutes, avant de regarder les résultats : si son
+    rendement manque à un horizon, l'épisode n'y est pas mesuré. La remplacer
+    par une alerte suivante reviendrait à choisir après coup.
+    """
+    first: dict[tuple[str, int], dict] = {}
     for r in items:
+        key = (r["coin"], int(r["ts"]) // DAY_MS)
+        if key not in first or r["ts"] < first[key]["ts"]:
+            first[key] = r
+    return list(first.values())
+
+
+def _vs_peers(firsts: list[dict], h: int, index: MarketIndex) -> dict:
+    """Écart de chaque épisode à la moyenne des marchés sur la même fenêtre."""
+    points = []
+    for r in firsts:
         ret = r.get(f"ret_{h}h")
         if ret is None or r["coin"] == MARKET:
             continue
         peers = index.window(int(r["ts"]), h)
         if peers is not None:
-            by.setdefault((r["coin"], int(r["ts"]) // DAY_MS), []).append(ret - peers)
-    if not by:
+            points.append((int(r["ts"]) // DAY_MS, ret - peers))
+    if not points:
         return {"matched_n": 0}
-    points = [(d, statistics.fmean(v)) for (_, d), v in by.items()]
     xs = [x for _, x in points]
     return {
         "matched_n": len(points),
@@ -328,22 +347,6 @@ def _vs_peers(items: list[dict], h: int, index: MarketIndex) -> dict:
         "diff_median": round(statistics.median(xs), 6),
         "diff_ci": block_interval(points),
     }
-
-
-def _episodes(items: list[dict], h: int) -> dict[tuple[str, int], float]:
-    """Rendement relatif à la référence, moyen par épisode (coin, jour UTC).
-
-    Les alertes successives d'un même coin le même jour décrivent le même
-    épisode : 85 alertes d'un seul coin ne sont pas 85 observations
-    indépendantes (un « z = 2,9 » constaté sur un seul coin).
-    """
-    by: dict[tuple[str, int], list[float]] = {}
-    for r in items:
-        a, b = r.get(f"ret_{h}h"), r.get(f"btc_{h}h")
-        if a is None or b is None or r["coin"] == MARKET:
-            continue
-        by.setdefault((r["coin"], int(r["ts"]) // DAY_MS), []).append(a - b)
-    return {k: statistics.fmean(v) for k, v in by.items()}
 
 
 # --- Orchestration (appelée par le cycle de collecte) ---------------------------

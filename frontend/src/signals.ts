@@ -3,8 +3,9 @@
  *
  * Le danger d'un track record est de faire dire aux chiffres plus qu'ils ne
  * disent. Les garde-fous :
- * - l'unité est l'ÉPISODE (coin, jour) et non l'alerte : 85 alertes d'un seul
- *   coin décrivent quelques épisodes, pas 85 observations ;
+ * - l'unité est l'ÉPISODE (coin, jour), mesuré à sa PREMIÈRE alerte : 85 alertes
+ *   d'un seul coin ne sont pas 85 observations, et en faire la moyenne serait
+ *   biaisé (un coin qui continue de monter en déclenche d'autres) ;
  * - l'incertitude est calculée par blocs de jours : 60 coins alertés le jour où
  *   le marché se retourne ne sont pas 60 observations ;
  * - pas de verdict sous 3 coins, 20 épisodes ou 20 jours distincts ;
@@ -15,18 +16,17 @@ import type { Alert, Criterion } from "./types";
 
 export type HorizonKey = "1h" | "4h" | "24h";
 
+/** Toutes les statistiques portent sur la première alerte du jour de chaque coin. */
 export interface HorizonStats {
+  /** Épisodes mesurés, BTC compris. */
   n: number;
   p_up?: number;
   mean?: number;
   median?: number;
+  /** Épisodes comparés à la référence (hors BTC lui-même). */
   n_vs_btc?: number;
   mean_vs_btc?: number | null;
   p_beat_btc?: number | null;
-  /** Épisodes (coin, jour). */
-  n_clusters?: number;
-  mean_vs_btc_clusters?: number | null;
-  p_beat_btc_clusters?: number | null;
   /** Jours distincts couverts par ces épisodes. */
   n_days?: number;
   /** Intervalle à 95 % de l'écart moyen à la référence. */
@@ -132,20 +132,20 @@ const pct = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(2
  */
 export function verdict(h: HorizonStats | undefined, coins: number, benchmark: string | null = "BTC"): Verdict {
   const unknown = (text: string): Verdict => ({ tone: "unknown", text, significant: false });
-  if (!h || !h.n_vs_btc || !h.n_clusters) return unknown("Pas encore de mesure");
+  if (!h || !h.n_vs_btc) return unknown("Pas encore de mesure");
   if (coins < MIN_COINS) return unknown(`Concentré sur ${coins} coin${coins > 1 ? "s" : ""} : non généralisable`);
 
   const peers = h.diff !== undefined && (h.matched_n ?? 0) > 0;
-  const n = peers ? h.matched_n! : h.n_clusters;
+  const n = peers ? h.matched_n! : h.n_vs_btc;
   const days = (peers ? h.matched_days : h.n_days) ?? 0;
-  const mean = peers ? h.diff! : h.mean_vs_btc_clusters;
+  const mean = peers ? h.diff! : h.mean_vs_btc;
   const ci = peers ? h.diff_ci : h.excess_ci;
   if (n < MIN_CLUSTERS) return unknown(`Trop peu d'épisodes (${n})`);
   if (days < MIN_DAYS) return unknown(`Trop peu de jours distincts (${days})`);
   if (!ci || mean === null || mean === undefined) return unknown("Mesure en cours de recalcul");
 
   const ref = peers ? (benchmark ? "les autres cryptos" : "les autres marchés HIP-3") : benchmark ? `le ${benchmark}` : null;
-  const range = `${pct(mean)} par épisode (entre ${pct(ci[0])} et ${pct(ci[1])})`;
+  const range = `${pct(mean)} en moyenne (entre ${pct(ci[0])} et ${pct(ci[1])})`;
   const note = peers ? "" : ", sans témoin";
   // L'écart doit exister aussi pour l'épisode médian : sinon il ne tient qu'à quelques cas extrêmes.
   const broad = !peers || h.diff_median === undefined || Math.sign(h.diff_median) === Math.sign(mean);

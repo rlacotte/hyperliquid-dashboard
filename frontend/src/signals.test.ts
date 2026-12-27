@@ -22,7 +22,7 @@ describe("sens d'une alerte (miroir du backend)", () => {
 
 /** Mesure complète à 24 h ; `over` remplace ce que le test étudie. */
 const measured = (over: Partial<HorizonStats> = {}): HorizonStats => ({
-  n: 2000, n_vs_btc: 2000, n_clusters: 973, n_days: 72, mean_vs_btc_clusters: -0.0114, p_beat_btc_clusters: 0.41, excess_ci: [-0.0248, 0.0012],
+  n: 973, n_vs_btc: 973, n_days: 72, mean_vs_btc: -0.0114, p_beat_btc: 0.41, excess_ci: [-0.0248, 0.0012],
   matched_n: 973, matched_days: 72, diff: -0.0134, diff_median: -0.013, diff_ci: [-0.0229, -0.004], ...over,
 });
 const noPeers = { matched_n: undefined, matched_days: undefined, diff: undefined, diff_median: undefined, diff_ci: undefined };
@@ -31,7 +31,7 @@ describe("verdict", () => {
   it("cas réel : après une hausse brutale, moins bien que les autres cryptos au même moment", () => {
     const v = verdict(measured(), 175);
     expect(v).toMatchObject({ tone: "negative", significant: true });
-    expect(v.text).toBe("Moins bien que les autres cryptos : −1.34 % par épisode (entre −2.29 % et −0.40 %)");
+    expect(v.text).toBe("Moins bien que les autres cryptos : −1.34 % en moyenne (entre −2.29 % et −0.40 %)");
   });
 
   it("un intervalle qui contient zéro n'établit rien, quel que soit le nombre d'alertes", () => {
@@ -56,7 +56,7 @@ describe("verdict", () => {
   });
 
   it("sans témoin (1 h), comparaison au BTC seul, et c'est dit", () => {
-    const v = verdict(measured({ ...noPeers, mean_vs_btc_clusters: -0.0034, excess_ci: [-0.0046, -0.0023] }), 173);
+    const v = verdict(measured({ ...noPeers, mean_vs_btc: -0.0034, excess_ci: [-0.0046, -0.0023] }), 173);
     expect(v.tone).toBe("negative");
     expect(v.text).toContain("Moins bien que le BTC");
     expect(v.text).toContain("sans témoin");
@@ -65,13 +65,13 @@ describe("verdict", () => {
   it("HIP-3 : jamais de BTC", () => {
     const up = { diff: 0.0125, diff_median: 0.004, diff_ci: [0.0052, 0.0199] as [number, number] };
     expect(verdict(measured(up), 122, null).text).toContain("Mieux que les autres marchés HIP-3");
-    const raw = verdict(measured({ ...noPeers, mean_vs_btc_clusters: 0.003, excess_ci: [0.001, 0.005] }), 122, null);
+    const raw = verdict(measured({ ...noPeers, mean_vs_btc: 0.003, excess_ci: [0.001, 0.005] }), 122, null);
     expect(raw.text.startsWith("Monte : +0.30 %")).toBe(true);
     expect(raw.text).not.toContain("BTC");
   });
 
   it("réponse d'un ancien format ou rien à comparer : pas de verdict inventé", () => {
-    expect(verdict({ n: 500, n_vs_btc: 500, n_clusters: 174, n_days: 60, mean_vs_btc_clusters: -0.01 }, 55).tone).toBe("unknown");
+    expect(verdict({ n: 174, n_vs_btc: 174, n_days: 60, mean_vs_btc: -0.01 }, 55).tone).toBe("unknown");
     expect(verdict({ n: 50, n_vs_btc: 0, p_beat_btc: null, mean_vs_btc: null }, 1).text).toBe("Pas encore de mesure");
   });
 });

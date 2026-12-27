@@ -56,8 +56,12 @@ export function SignalsPage() {
             BTC et le signale.
           </li>
           <li>
-            <span className="text-gray-300">Prudence statistique</span> : les alertes d'un même coin le même jour forment un seul épisode, et l'incertitude
-            est calculée par blocs de 3 jours, car les coins alertés ensemble bougent ensemble. Aucun verdict sous {MIN_CLUSTERS} épisodes, {MIN_DAYS} jours
+            <span className="text-gray-300">Première alerte du jour</span> : si un coin déclenche plusieurs fois le même signal dans la journée (UTC), seule la
+            première compte. C'est la seule qu'on pouvait suivre sans savoir que d'autres viendraient ; en faire la moyenne exagérait l'effet des hausses
+            et des chutes brutales.
+          </li>
+          <li>
+            <span className="text-gray-300">Prudence statistique</span> : l'incertitude est calculée par blocs de 3 jours, car les coins alertés ensemble bougent ensemble. Aucun verdict sous {MIN_CLUSTERS} épisodes, {MIN_DAYS} jours
             ou {MIN_COINS} coins distincts. ● : l'intervalle à 95 % exclut zéro et l'épisode médian va dans le même sens. Sur une cinquantaine de mesures,
             deux ou trois peuvent passer ce seuil par hasard.
           </li>
@@ -78,14 +82,13 @@ export function SignalsPage() {
             <thead className="bg-bg-panel text-xs text-gray-400">
               <tr>
                 <Th align="left">Signal</Th>
-                <Th secondary help="Alertes de ce type dont l'horizon choisi est mesuré.">Cas</Th>
-                <Th secondary help="Part des cas où le prix a monté sur l'horizon.">Hausse</Th>
-                <Th secondary>Moyen</Th>
+                <Th secondary help="Première alerte du jour de chaque coin, puis nombre de jours distincts couverts.">Épisodes</Th>
+                <Th secondary help="Part des épisodes où le prix a monté sur l'horizon.">Hausse</Th>
+                <Th secondary help="Rendement moyen du coin après la première alerte du jour.">Moyen</Th>
                 <Th secondary help="Plus robuste que la moyenne aux mouvements extrêmes.">Médian</Th>
-                <Th help="Crypto : rendement du coin moins celui du BTC sur la même fenêtre, en moyenne par épisode. HIP-3 : rendement brut (pas de référence commune à des actions, de l'or et des devises).">vs réf.</Th>
+                <Th help="Crypto : rendement du coin moins celui du BTC sur la même fenêtre, en moyenne après la première alerte du jour. HIP-3 : rendement brut (pas de référence commune à des actions, de l'or et des devises).">vs réf.</Th>
                 <Th secondary help="Crypto : part des épisodes où le coin a fait mieux que le BTC. HIP-3 : part des épisodes en hausse.">Bat la réf.</Th>
-                <Th secondary help="Alertes regroupées par coin et par jour, puis nombre de jours distincts couverts.">Épisodes</Th>
-                <Th secondary help="Écart moyen par épisode aux autres marchés au même moment. C'est la base du verdict à 4 h et 24 h.">
+                <Th secondary help="Écart moyen aux autres marchés au même moment, après la première alerte du jour. C'est la base du verdict à 4 h et 24 h.">
                   vs autres marchés
                 </Th>
                 <Th align="left" last>
@@ -128,17 +131,17 @@ function GroupRow({ g, h }: { g: TrackGroup; h: HorizonKey }) {
           {g.alerts} alertes · {g.coins} {g.segment === "hip3" ? "marchés" : "coins"}
         </div>
       </td>
-      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{s.n || "—"}</td>
+      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">
+        {s.n || "—"}
+        {s.n_days !== undefined && s.n > 0 && <span className="text-[11px] text-gray-600"> / {s.n_days} j</span>}
+      </td>
       <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_up)}</td>
       <td className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums ${s.mean === undefined ? "text-gray-600" : colorPct(s.mean)}`}>{pct(s.mean)}</td>
       <td className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums ${s.median === undefined ? "text-gray-600" : colorPct(s.median)}`}>{pct(s.median)}</td>
-      <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc_clusters == null ? "text-gray-600" : colorPct(s.mean_vs_btc_clusters)}`}>
-        {pct(s.mean_vs_btc_clusters)}
+      <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${s.mean_vs_btc == null ? "text-gray-600" : colorPct(s.mean_vs_btc)}`}>
+        {pct(s.mean_vs_btc)}
       </td>
-      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_beat_btc_clusters)}</td>
-      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-400">{s.n_clusters ?? "—"}
-        {s.n_days !== undefined && <span className="text-[11px] text-gray-600"> / {s.n_days} j</span>}
-      </td>
+      <td className="hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-300">{share(s.p_beat_btc)}</td>
       <td
         className={`hidden sm:table-cell whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${s.diff === undefined ? "text-gray-600" : colorPct(s.diff)}`}
         title={s.diff_ci ? `Intervalle à 95 % : ${pct(s.diff_ci[0])} à ${pct(s.diff_ci[1])} · médiane ${pct(s.diff_median)} · ${s.matched_n} épisodes` : undefined}

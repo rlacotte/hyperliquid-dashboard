@@ -91,7 +91,7 @@ def row(criterion, sign, r1, b1=0.0, coin="ETH", ts=0, r24=None, b24=None):
 
 
 def test_agrege_par_critere_et_sens():
-    rows = [row("price_change", 1, 0.02), row("price_change", 1, -0.01), row("price_change", -1, -0.03)]
+    rows = [row("price_change", 1, 0.02), row("price_change", 1, -0.01, coin="SOL"), row("price_change", -1, -0.03)]
     groups = {(g["criterion"], g["sign"]): g for g in tr.aggregate(rows)}
     up = groups[("price_change", 1)]["horizons"]["1h"]
     assert up["n"] == 2
@@ -237,28 +237,40 @@ def test_lot_mixte_demande_les_bonnes_resolutions(monkeypatch):
     assert by_id[2]["ret_1h"] is not None
 
 
-# --- Grappes : effectif effectif -------------------------------------------------
-def test_alertes_d_un_meme_coin_le_meme_jour_forment_une_seule_grappe():
+# --- Épisodes : première alerte du jour ------------------------------------------
+def test_alertes_d_un_meme_coin_le_meme_jour_forment_un_seul_episode():
     """85 alertes d'un seul coin sur une journée = 1 observation, pas 85."""
     rows = [row("price_change", -1, 0.05, b1=0.0, coin="SOL", ts=i * M) for i in range(85)]
-    h = tr.aggregate(rows)[0]["horizons"]["1h"]
-    assert h["n_vs_btc"] == 85
-    assert h["n_clusters"] == 1
+    g = tr.aggregate(rows)[0]
+    assert g["alerts"] == 85                      # le nombre d'alertes émises reste affiché
+    assert g["horizons"]["1h"]["n"] == g["horizons"]["1h"]["n_vs_btc"] == 1
 
 
-def test_grappes_par_coin_et_par_jour():
+def test_seule_la_premiere_alerte_du_jour_compte():
     D = 86400_000
     rows = [
+        row("volume", 0, 0.90, coin="A", ts=5000),      # suite du premier épisode : ignorée, quel que soit l'ordre reçu
         row("volume", 0, 0.02, coin="A", ts=0),
-        row("volume", 0, 0.04, coin="A", ts=1000),      # même grappe que la précédente
         row("volume", 0, -0.01, coin="A", ts=D + 5),    # autre jour
         row("volume", 0, -0.03, coin="B", ts=0),        # autre coin
     ]
     h = tr.aggregate(rows)[0]["horizons"]["1h"]
-    assert h["n_clusters"] == 3
-    # Moyennes de grappe : +3 %, −1 %, −3 % → 1 grappe sur 3 bat le BTC.
-    assert h["p_beat_btc_clusters"] == pytest.approx(1 / 3, abs=1e-4)
-    assert h["mean_vs_btc_clusters"] == pytest.approx((0.03 - 0.01 - 0.03) / 3, abs=1e-6)
+    assert h["n"] == h["n_vs_btc"] == 3 and h["n_days"] == 2
+    assert h["mean"] == h["mean_vs_btc"] == pytest.approx((0.02 - 0.01 - 0.03) / 3, abs=1e-6)
+    assert h["median"] == -0.01
+    assert h["p_up"] == h["p_beat_btc"] == pytest.approx(1 / 3, abs=1e-4)
+
+
+def test_premiere_alerte_non_mesuree_l_episode_n_est_pas_remplace():
+    """Prendre la suivante reviendrait à choisir l'alerte après coup."""
+    rows = [row("volume", 0, None, coin="A", ts=0), row("volume", 0, 0.5, coin="A", ts=1000), row("volume", 0, 0.1, coin="B", ts=0)]
+    h = tr.aggregate(rows)[0]["horizons"]["1h"]
+    assert h["n"] == 1 and h["mean"] == 0.1
+
+
+def test_un_meme_coin_peut_ouvrir_un_episode_par_signal():
+    rows = [row("price_change", 1, 0.02, coin="A", ts=0), row("price_change", -1, -0.02, coin="A", ts=1000)]
+    assert [g["horizons"]["1h"]["n"] for g in tr.aggregate(rows)] == [1, 1]
 
 
 # --- Témoin : indice horaire du marché ---------------------------------------------------
@@ -294,7 +306,7 @@ def test_ecart_aux_autres_marches_au_meme_moment():
     """Le coin baisse de 5 %, mais tout le marché aussi : l'alerte n'y est pour rien."""
     idx = {"crypto": _index([-0.05] + [0.0] * 60)}
     h24 = tr.aggregate([row("price_change", 1, 0.0, r24=-0.05, b24=-0.01, coin="A", ts=0)], idx)[0]["horizons"]["24h"]
-    assert h24["mean_vs_btc_clusters"] == pytest.approx(-0.04)                        # « sous-performe le BTC »…
+    assert h24["mean_vs_btc"] == pytest.approx(-0.04)                                 # « sous-performe le BTC »…
     assert h24["diff"] == pytest.approx(0.0, abs=1e-6) and h24["matched_n"] == 1      # … comme tout le monde
 
 
