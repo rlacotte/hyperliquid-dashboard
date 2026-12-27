@@ -90,5 +90,8 @@ describe("définitions", () => {
     expect(1.25e-5 * INDICATORS.funding.scale).toBeCloseTo(10.95, 6);
     expect(INDICATORS.breadth.current(d)).toBeCloseTo(55.7, 1);
     expect(INDICATORS.marketcap.current(d)).toBeNull();
+    expect(INDICATORS.marketcap.change24h!(d)).toBeNull();
+    const cg = { coingecko: { marketcap_change_24h_pct: 1.77 } } as unknown as GlobalMetrics;
+    expect(fmtChange(INDICATORS.marketcap, INDICATORS.marketcap.change24h!(cg))).toBe("+1.8\u00a0%");
   });
 });

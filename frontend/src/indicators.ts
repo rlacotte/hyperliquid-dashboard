@@ -21,6 +21,8 @@ export interface Indicator {
   change: "relative" | "points";
   /** Valeur actuelle, déjà à l'échelle d'affichage. */
   current: (d: GlobalMetrics) => number | null;
+  /** Variation 24 h déjà affichée sur la tuile : le panneau reprend la même. */
+  change24h?: (d: GlobalMetrics) => number | null;
   measures: string;
   reading: string;
   source: string;
@@ -50,6 +52,7 @@ export const INDICATORS: Record<IndicatorKey, Indicator> = {
     format: fmtUsdLarge,
     change: "relative",
     current: (d) => d.coingecko?.total_marketcap_usd ?? null,
+    change24h: (d) => (d.coingecko?.marketcap_change_24h_pct == null ? null : d.coingecko.marketcap_change_24h_pct / 100),
     measures: "La valeur de toutes les cryptos réunies : prix de chaque jeton multiplié par le nombre de jetons en circulation.",
     reading:
       "Monte avec les prix, mais aussi quand de nouveaux jetons sont émis, stablecoins compris. Une hausse n'est donc pas toujours de l'argent qui entre.",

@@ -16,13 +16,16 @@ const PERIODS = [
   { hours: 720, label: "30 j" },
 ];
 const LONGEST = 720;
+/** Période ouverte par défaut, donc toujours chargée. Un point toutes les
+ *  34 min, contre 2 h 24 sur 30 jours : assez fin pour une variation sur 24 h. */
+const DEFAULT = 168;
 
 /** Séries déjà chargées, par période : revenir sur un bouton ne recharge rien. */
 type Series = Record<number, HistoryPoint[]>;
 
 export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data: GlobalMetrics; onClose: () => void }) {
   const ind = INDICATORS[id];
-  const [hours, setHours] = useState(168);
+  const [hours, setHours] = useState(DEFAULT);
   const [series, setSeries] = useState<Series>({});
   const [failed, setFailed] = useState(false);
 
@@ -53,6 +56,12 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
     () => (long && current !== null ? seriesStats(long, current, ind.change, data.ts) : null),
     [long, current, ind, data.ts]
   );
+  const week = series[DEFAULT];
+  const change24h = ind.change24h
+    ? ind.change24h(data)
+    : week && current !== null
+      ? (seriesStats(week, current, ind.change, data.ts)?.change24h ?? null)
+      : null;
   const points = series[hours];
 
   return (
@@ -89,7 +98,7 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
         <div className="min-w-0 space-y-3">
           {stats && (
             <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-              <Fact label="Sur 24 h">{fmtChange(ind, stats.change24h)}</Fact>
+              <Fact label="Sur 24 h">{fmtChange(ind, change24h)}</Fact>
               <Fact label="Sur 7 jours">{fmtChange(ind, stats.change7d)}</Fact>
               <Fact label={`Plus bas, ${Math.round(stats.days)} j`}>{ind.format(stats.min)}</Fact>
               <Fact label={`Plus haut, ${Math.round(stats.days)} j`}>{ind.format(stats.max)}</Fact>
