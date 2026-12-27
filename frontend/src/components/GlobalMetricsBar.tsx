@@ -1,10 +1,11 @@
 import { useState } from "react";
-import type { GlobalMetrics } from "../types";
 import { usePolling } from "../hooks/usePolling";
 import { api } from "../api";
 import { Sparkline } from "./Sparkline";
 import { fearGreedBgColor, fearGreedColor, fmtPct, fmtUsd, fmtUsdLarge } from "../format";
 import { isStale, pct0, riskLevel, RISK_LEVELS } from "../moveRisk";
+import type { IndicatorKey } from "../indicators";
+import { IndicatorDetails } from "./IndicatorDetails";
 import { MoveRiskDetails } from "./MoveRiskDetails";
 
 interface MetricCardProps {
@@ -60,7 +61,9 @@ function Delta({ value, prev, suffix = "" }: { value: number; prev: number | nul
 
 export function GlobalMetricsBar() {
   const { data, error } = usePolling(() => api.globalMetrics(), 30000);
-  const [riskOpen, setRiskOpen] = useState(false);
+  const [open, setOpen] = useState<IndicatorKey | "risk" | null>(null);
+  /** Un seul panneau à la fois ; recliquer sur la tuile le referme. */
+  const toggles = (key: IndicatorKey | "risk") => ({ onClick: () => setOpen((o) => (o === key ? null : key)), active: open === key });
 
   if (error && !data) {
     return (
@@ -95,6 +98,7 @@ export function GlobalMetricsBar() {
       <MetricCard
         icon="😱"
         label="Fear & Greed"
+        {...toggles("fear_greed")}
         sparklineValues={fng?.history.slice(-20)}
         sparklineColor={fng ? (fng.value <= 45 ? "#f97316" : fng.value >= 55 ? "#84cc16" : "#eab308") : "#6b7280"}
       >
@@ -121,8 +125,7 @@ export function GlobalMetricsBar() {
       <MetricCard
         icon="🌪️"
         label="Risque 7 jours"
-        onClick={btc ? () => setRiskOpen((o) => !o) : undefined}
-        active={riskOpen}
+        {...(btc ? toggles("risk") : {})}
       >
         {btc && level && risk ? (
           <div>
@@ -131,7 +134,7 @@ export function GlobalMetricsBar() {
               <span className={`text-[11px] ${level.color}`}>{level.label}</span>
               {isStale(risk, Date.now()) && <span className="text-[10px] text-orange-400" title="Deribit ne répond plus">⚠</span>}
             </div>
-            <div className="whitespace-nowrap text-[10px] text-gray-500">BTC : journée à ±5 % {riskOpen ? "▴" : "▾"}</div>
+            <div className="whitespace-nowrap text-[10px] text-gray-500">BTC : journée à ±5 % {open === "risk" ? "▴" : "▾"}</div>
           </div>
         ) : (
           <span className="text-sm text-gray-600">En calcul…</span>
@@ -142,6 +145,7 @@ export function GlobalMetricsBar() {
       <MetricCard
         icon="🌐"
         label="Marketcap"
+        {...toggles("marketcap")}
         sparklineColor="#60a5fa"
         sparklineValues={undefined} // historique pas encore fetché ici, on utilise fng.history pattern
       >
@@ -161,7 +165,7 @@ export function GlobalMetricsBar() {
       </MetricCard>
 
       {/* BTC Dominance */}
-      <MetricCard icon="₿" label="BTC Dominance" sparklineColor="#f59e0b">
+      <MetricCard icon="₿" label="BTC Dominance" {...toggles("dominance")} sparklineColor="#f59e0b">
         {cg ? (
           <div>
             <div className="text-lg font-semibold text-orange-400">
@@ -178,6 +182,7 @@ export function GlobalMetricsBar() {
       <MetricCard
         icon="📈"
         label="OI Totale HL"
+        {...toggles("open_interest")}
         sparklineColor="#a78bfa"
         sparklineValues={undefined}
       >
@@ -193,6 +198,7 @@ export function GlobalMetricsBar() {
       <MetricCard
         icon="📊"
         label="Volume 24h HL"
+        {...toggles("volume")}
         sparklineColor="#34d399"
         sparklineValues={undefined}
       >
@@ -205,7 +211,7 @@ export function GlobalMetricsBar() {
       </MetricCard>
 
       {/* Funding moyen */}
-      <MetricCard icon="💸" label="Funding moy." sparklineColor="#f472b6">
+      <MetricCard icon="💸" label="Funding moy." {...toggles("funding")} sparklineColor="#f472b6">
         <div>
           <div
             className={`text-lg font-semibold font-mono ${
@@ -221,7 +227,7 @@ export function GlobalMetricsBar() {
       </MetricCard>
 
       {/* Advance/Decline */}
-      <MetricCard icon="⚖️" label="A/D 24h">
+      <MetricCard icon="⚖️" label="A/D 24h" {...toggles("breadth")}>
         <div>
           <div className="flex items-baseline gap-1.5">
             <span className="text-sm font-semibold text-green-400">{data.hl_advance_count}</span>
@@ -238,7 +244,9 @@ export function GlobalMetricsBar() {
         </div>
       </MetricCard>
     </div>
-    {riskOpen && risk && <MoveRiskDetails risk={risk} onClose={() => setRiskOpen(false)} />}
+    {open === "risk"
+      ? risk && <MoveRiskDetails risk={risk} onClose={() => setOpen(null)} />
+      : open && <IndicatorDetails key={open} id={open} data={data} onClose={() => setOpen(null)} />}
     </>
   );
 }

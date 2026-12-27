@@ -12,6 +12,9 @@ from .cron import _authorized
 
 logger = logging.getLogger(__name__)
 
+# Résolution d'un graphique : au-delà, les points se superposent à l'écran.
+HISTORY_POINTS = 300
+
 router = APIRouter(prefix="/api", tags=["global-metrics"])
 
 
@@ -73,6 +76,6 @@ async def get_history(
     hours: int = Query(24, ge=1, le=720),
 ):
     """Série temporelle d'une métrique pour sparkline (dernières N heures)."""
-    since_ms = int(time.time() * 1000) - hours * 3600 * 1000
-    rows = db.get_global_metrics_history(metric, since_ms)
+    span_ms = hours * 3600 * 1000
+    rows = db.get_global_metrics_history(metric, int(time.time() * 1000) - span_ms, max(60_000, span_ms // HISTORY_POINTS))
     return {"metric": metric, "points": [{"t": r["ts"], "v": r["value"]} for r in rows]}

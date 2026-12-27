@@ -1,4 +1,5 @@
 import { fmtAgo } from "../format";
+import { DetailsPanel } from "./DetailsPanel";
 import { isStale, pct0, pct1, riskLevel, RISK_LEVELS, type MoveRisk, type MoveRiskAsset } from "../moveRisk";
 
 function AssetRisk({ coin, a }: { coin: string; a: MoveRiskAsset }) {
@@ -43,13 +44,7 @@ export function MoveRiskDetails({ risk, onClose }: { risk: MoveRisk; onClose: ()
   const btc = risk.assets.BTC;
   const stale = isStale(risk, Date.now());
   return (
-    <section className="shrink-0 border-b border-bg-border bg-bg-panel px-3 py-3 text-xs text-gray-400 md:px-4">
-      <div className="mb-2 flex items-start justify-between gap-3">
-        <h2 className="text-sm font-semibold text-gray-200">Risque de mouvement violent dans les 7 jours</h2>
-        <button onClick={onClose} aria-label="Fermer" className="px-1 text-gray-500 hover:text-gray-200">
-          ✕
-        </button>
-      </div>
+    <DetailsPanel title="Risque de mouvement violent dans les 7 jours" onClose={onClose}>
       <div className="grid gap-3 md:grid-cols-2">
         {(["BTC", "ETH"] as const).map((c) => {
           const a = risk.assets[c];
@@ -65,6 +60,6 @@ export function MoveRiskDetails({ risk, onClose }: { risk: MoveRisk; onClose: ()
           {stale ? `Deribit ne répond plus : estimation d'il y a ${fmtAgo(risk.ts)}.` : `Mis à jour il y a ${fmtAgo(risk.ts)}, toutes les 30 min.`}
         </span>
       </p>
-    </section>
+    </DetailsPanel>
   );
 }

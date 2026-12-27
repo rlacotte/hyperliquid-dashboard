@@ -12,7 +12,7 @@ def client(monkeypatch):
     monkeypatch.setattr(db, "init_db", lambda: None)
     import app.config as _config
     monkeypatch.setattr(_config, "RUN_POLLER", False)
-    monkeypatch.setattr(db, "get_global_metrics_history", lambda metric, since_ms: [])
+    monkeypatch.setattr(db, "get_global_metrics_history", lambda metric, since_ms, bucket_ms: [])
     monkeypatch.setattr(db, "get_alerts", lambda **kw: [])
 
     from app.main import app
@@ -25,6 +25,14 @@ def test_les_lectures_sont_cacheables(client):
     resp = client.get("/api/global-metrics/history?metric=fear_greed")
     assert resp.status_code == 200
     assert "s-maxage=60" in resp.headers.get("cache-control", "")
+
+
+def test_l_historique_est_reduit_a_300_points(client, monkeypatch):
+    asked = []
+    monkeypatch.setattr(db, "get_global_metrics_history", lambda metric, since_ms, bucket_ms: asked.append(bucket_ms) or [])
+    client.get("/api/global-metrics/history?metric=fear_greed&hours=720")
+    client.get("/api/global-metrics/history?metric=fear_greed&hours=1")
+    assert asked == [720 * 3600_000 // 300, 60_000]            # jamais plus fin que la collecte
 
 
 def test_les_alertes_ne_sont_pas_cachees(client):

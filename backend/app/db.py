@@ -920,13 +920,14 @@ def insert_global_metrics_history(rows: list[tuple[int, str, float]]) -> None:
             )
 
 
-def get_global_metrics_history(metric: str, since_ms: int) -> list[dict]:
-    """Retourne l'historique d'une métrique depuis since_ms, trié chronologique."""
+def get_global_metrics_history(metric: str, since_ms: int, bucket_ms: int) -> list[dict]:
+    """Historique d'une métrique depuis since_ms, trié, moyenné par tranche de
+    `bucket_ms` : 30 jours bruts font ~8 000 points, 330 Ko pour un graphique."""
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT ts, value FROM global_metrics_history "
-            "WHERE metric = %s AND ts >= %s ORDER BY ts ASC",
-            (metric, since_ms),
+            "SELECT max(ts) AS ts, avg(value) AS value FROM global_metrics_history "
+            "WHERE metric = %s AND ts >= %s GROUP BY ts / %s ORDER BY 1",
+            (metric, since_ms, bucket_ms),
         ).fetchall()
     return [{"ts": r["ts"], "value": r["value"]} for r in rows]
 

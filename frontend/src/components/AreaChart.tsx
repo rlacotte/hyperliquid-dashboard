@@ -6,9 +6,11 @@ interface Props {
   height?: number;
   /** Couleur selon le signe de la dernière valeur (PnL) ou fixe. */
   tone?: "auto" | "blue";
+  /** Montants en dollars par défaut. À déclarer hors du composant : référence stable. */
+  format?: (v: number) => string;
 }
 
-export function AreaChart({ points, height = 220, tone = "blue" }: Props) {
+export function AreaChart({ points, height = 220, tone = "blue", format = compact }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -30,7 +32,7 @@ export function AreaChart({ points, height = 220, tone = "blue" }: Props) {
       topColor: `${color}55`,
       bottomColor: `${color}05`,
       lineWidth: 2,
-      priceFormat: { type: "custom", formatter: (v: number) => compact(v) },
+      priceFormat: { type: "custom", formatter: format },
     });
     // lightweight-charts exige des temps strictement croissants et uniques.
     const seen = new Set<number>();
@@ -47,7 +49,7 @@ export function AreaChart({ points, height = 220, tone = "blue" }: Props) {
       ro.disconnect();
       chart.remove();
     };
-  }, [points, height, tone]);
+  }, [points, height, tone, format]);
 
   if (points.length === 0) {
     return (
