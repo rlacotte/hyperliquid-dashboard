@@ -114,11 +114,14 @@ export interface GlobalMetrics {
   move_risk?: import("./moveRisk").MoveRisk | null;
 }
 
-/** Variation sur 24 h de chaque crypto à chaque point du graphique, en centièmes de %. */
-export interface BreadthHistory {
+/** Une valeur entière par crypto à chaque point d'un graphique ; l'unité dépend de la mesure. */
+export interface CoinHistory {
   coins: string[];
   points: [number, (number | null)[]][];
 }
+
+/** Variations sur 24 h, en centièmes de %. */
+export type BreadthHistory = CoinHistory;
 
 export interface HistoryPoint {
   t: number;

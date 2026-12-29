@@ -1,6 +1,7 @@
 import type {
   Alert,
   BreadthHistory,
+  CoinHistory,
   Candle,
   ConfluenceResponse,
   FundingPoint,
@@ -56,6 +57,8 @@ export const api = {
       `/api/global-metrics/history?metric=${metric}&hours=${hours}`
     ),
   breadth: (hours: number) => getJson<BreadthHistory>(`/api/global-metrics/breadth?hours=${hours}`),
+  byCoin: (field: "oi" | "vol" | "funding", hours: number) =>
+    getJson<CoinHistory>(`/api/global-metrics/by-coin?field=${field}&hours=${hours}`),
   confluence: (minScore = 0) =>
     getJson<ConfluenceResponse>(`/api/confluence?min_score=${minScore}`),
   candles: (coin: string, interval = "1h", hours = 24) =>

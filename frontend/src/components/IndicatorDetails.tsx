@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { colorPct, fmtAgo, fmtUsdLarge, fundingApr } from "../format";
-import { usePolling } from "../hooks/usePolling";
+import { fmtAgo, fmtUsdLarge } from "../format";
 import {
-  breadthSeries, capShares, extremes, extremeStreak, fmtChange, INDICATORS, MIN_SIZE_USD, seriesStats, topShares,
-  type IndicatorKey, type Share,
+  breadthSeries, extremeStreak, fmtChange, INDICATORS, seriesStats, type IndicatorKey,
 } from "../indicators";
-import type { AssetMarket, BreadthHistory, GlobalMetrics, HistoryPoint } from "../types";
+import type { BreadthHistory, GlobalMetrics, HistoryPoint } from "../types";
 import { AreaChart } from "./AreaChart";
 import { BreadthMoment } from "./BreadthMoment";
+import { IndicatorMoment } from "./IndicatorMoment";
 import { Fact } from "./Detail";
 import { DetailsPanel } from "./DetailsPanel";
 
@@ -30,8 +29,9 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
   const [hours, setHours] = useState(DEFAULT);
   const [series, setSeries] = useState<Series>({});
   const [failed, setFailed] = useState(false);
-  // Part des cryptos en hausse : relevés par crypto, et date choisie sur le graphique.
+  // Part des cryptos en hausse : la courbe vient des relevés par crypto.
   const [moments, setMoments] = useState<Record<number, BreadthHistory>>({});
+  /** Date choisie sur le graphique. */
   const [picked, setPicked] = useState<number | null>(null);
   const byCoin = id === "breadth";
 
@@ -104,16 +104,18 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
             ))}
           </div>
           {points ? (
-            <AreaChart points={points} height={170} format={ind.format} range={ind.range} onPick={byCoin ? setPicked : undefined} picked={picked} />
+            <AreaChart points={points} height={170} format={ind.format} range={ind.range} onPick={setPicked} picked={picked} />
           ) : (
             <div className="flex h-[170px] items-center justify-center text-gray-500">{failed ? "Historique indisponible pour l'instant." : "Chargement…"}</div>
           )}
         </div>
-        {byCoin && (
-          <div className="min-w-0 md:order-last md:col-span-2">
+        <div className="min-w-0 md:order-last md:col-span-2">
+          {id === "breadth" ? (
             <BreadthMoment history={moments[hours]} picked={picked} onReset={() => setPicked(null)} />
-          </div>
-        )}
+          ) : (
+            <IndicatorMoment id={id} ind={ind} data={data} points={points} hours={hours} picked={picked} onReset={() => setPicked(null)} />
+          )}
+        </div>
         <div className="min-w-0 space-y-3">
           {stats && (
             <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
@@ -126,7 +128,7 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
               </p>
             </div>
           )}
-          <Breakdown id={id} data={data} />
+          <Extra id={id} data={data} />
         </div>
       </div>
       <p className="mt-3 max-w-4xl leading-relaxed text-gray-500">
@@ -136,105 +138,23 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
   );
 }
 
-function Breakdown({ id, data }: { id: IndicatorKey; data: GlobalMetrics }) {
-  if (id === "breadth") return null; // les listes sous le graphique
-  if (id === "fear_greed") return <Streak history={data.fear_greed?.history ?? []} />;
-  if (id === "marketcap" || id === "dominance") {
-    if (!data.coingecko) return null;
+/** Repères du moment qui ne dépendent pas du point choisi. */
+function Extra({ id, data }: { id: IndicatorKey; data: GlobalMetrics }) {
+  if (id === "fear_greed") {
+    const s = extremeStreak(data.fear_greed?.history ?? []);
+    if (!s) return null;
     return (
-      <>
-        <Shares title="Répartition" rows={capShares(data.coingecko)} />
-        {id === "marketcap" && <Fact label="Échangé sur 24 h, toutes plateformes">{fmtUsdLarge(data.coingecko.total_volume_usd)}</Fact>}
-      </>
+      <p className="text-gray-300">
+        En {s.zone} extrême depuis {s.whole ? "au moins " : ""}
+        {s.days} jour{s.days > 1 ? "s" : ""}.
+      </p>
     );
   }
-  return <MarketBreakdown id={id} data={data} />;
-}
-
-function Streak({ history }: { history: number[] }) {
-  const s = extremeStreak(history);
-  if (!s) return null;
-  return (
-    <p className="text-gray-300">
-      En {s.zone} extrême depuis {s.whole ? "au moins " : ""}
-      {s.days} jour{s.days > 1 ? "s" : ""}.
-    </p>
-  );
-}
-
-function MarketBreakdown({ id, data }: { id: "open_interest" | "volume" | "funding"; data: GlobalMetrics }) {
-  const markets = usePolling(() => api.markets(), 60_000);
-  const assets = markets.data?.assets;
-  if (!assets) return <p className="text-gray-500">{markets.error ? "Détail par crypto indisponible." : "Chargement du détail…"}</p>;
-
-  if (id === "open_interest" || id === "volume") {
-    const ratio = data.hl_open_interest_usd > 0 ? data.hl_volume_24h_usd / data.hl_open_interest_usd : null;
-    return (
-      <>
-        <Shares title="Les 5 plus gros marchés" rows={topShares(assets, id === "volume" ? "day_ntl_vlm" : "open_interest_usd")} />
-        {ratio !== null && <Fact label="Volume 24 h / open interest">{ratio.toFixed(2)}×</Fact>}
-      </>
-    );
+  if (id === "marketcap" && data.coingecko) {
+    return <Fact label="Échangé sur 24 h, toutes plateformes">{fmtUsdLarge(data.coingecko.total_volume_usd)}</Fact>;
   }
-  const x = extremes(assets, "funding");
-  const apr = (a: AssetMarket) => {
-    const v = fundingApr(a.funding) * 100;
-    return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(Math.abs(v) >= 100 ? 0 : 1)}\u00a0%/an`;
-  };
-  return <Pairs left="Les plus élevés" right="Les plus bas" x={x} show={apr} tone={(a) => colorPct(a.funding)} by="d'open interest" />;
-}
-
-function Shares({ title, rows }: { title: string; rows: Share[] }) {
-  return (
-    <div>
-      <div className="mb-1 text-[11px] text-gray-500">{title}</div>
-      <ul className="space-y-1">
-        {rows.map((r) => (
-          <li key={r.label}>
-            <div className="flex items-baseline justify-between gap-2 tabular-nums">
-              <span className="truncate text-gray-300">{r.label}</span>
-              <span className="whitespace-nowrap">
-                {fmtUsdLarge(r.value)} <span className="inline-block w-11 text-right text-gray-200">{(r.share * 100).toFixed(1)}&nbsp;%</span>
-              </span>
-            </div>
-            <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-bg-hover">
-              <div className="h-full bg-blue-500/70" style={{ width: `${r.share * 100}%` }} />
-            </div>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function Pairs({ left, right, x, show, tone, by }: {
-  left: string;
-  right: string;
-  x: { high: AssetMarket[]; low: AssetMarket[] };
-  show: (a: AssetMarket) => string;
-  tone: (a: AssetMarket) => string;
-  by: string;
-}) {
-  const column = (title: string, list: AssetMarket[]) => (
-    <div className="min-w-0">
-      <div className="mb-1 text-[11px] text-gray-500">{title}</div>
-      <ul className="space-y-0.5">
-        {list.map((a) => (
-          <li key={a.coin} className="flex items-baseline justify-between gap-2 tabular-nums">
-            <span className="truncate text-gray-300">{a.coin}</span>
-            <span className={`whitespace-nowrap ${tone(a)}`}>{show(a)}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-  return (
-    <div>
-      <div className="grid grid-cols-2 gap-4">
-        {column(left, x.high)}
-        {column(right, x.low)}
-      </div>
-      <p className="mt-1 text-[11px] text-gray-600">Cryptos avec au moins {fmtUsdLarge(MIN_SIZE_USD)} {by}.</p>
-    </div>
-  );
+  if ((id === "open_interest" || id === "volume") && data.hl_open_interest_usd > 0) {
+    return <Fact label="Volume 24 h / open interest">{(data.hl_volume_24h_usd / data.hl_open_interest_usd).toFixed(2)}×</Fact>;
+  }
+  return null;
 }

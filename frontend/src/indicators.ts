@@ -6,7 +6,7 @@
  * ici comme prévision (contrairement au risque de mouvement, cf. moveRisk.ts).
  */
 import { fmtUsdLarge } from "./format";
-import type { AssetMarket, BreadthHistory, GlobalMetrics, HistoryPoint } from "./types";
+import type { AssetMarket, BreadthHistory, CoinHistory, GlobalMetrics, HistoryPoint } from "./types";
 
 export type IndicatorKey = "fear_greed" | "marketcap" | "dominance" | "open_interest" | "volume" | "funding" | "breadth";
 
@@ -182,42 +182,85 @@ export interface Share {
   share: number;
 }
 
-/** Les `n` plus gros marchés et leur part du total. */
-export function topShares(assets: AssetMarket[], field: "open_interest_usd" | "day_ntl_vlm", n = 5): Share[] {
-  const all = cryptos(assets);
-  const total = all.reduce((s, a) => s + a[field], 0);
-  if (total <= 0) return [];
-  return [...all]
-    .sort((a, b) => b[field] - a[field])
-    .slice(0, n)
-    .map((a) => ({ label: a.coin, value: a[field], share: a[field] / total }));
-}
-
-/** BTC, ETH et le reste, en dollars et en part. */
-export function capShares(cg: NonNullable<GlobalMetrics["coingecko"]>): Share[] {
+/** BTC, ETH et le reste, en dollars et en part. La part de l'ETH n'est relevée que
+ *  depuis le 29/12/2026 : avant, il compte avec les autres. */
+export function capShares(cg: { total_marketcap_usd: number; btc_dominance: number; eth_dominance: number | null }): Share[] {
   const btc = cg.btc_dominance / 100;
-  const eth = cg.eth_dominance / 100;
-  return [
-    ["BTC", btc] as const,
-    ["ETH", eth] as const,
-    ["Autres (stablecoins compris)", Math.max(0, 1 - btc - eth)] as const,
-  ].map(([label, share]) => ({ label, share, value: share * cg.total_marketcap_usd }));
+  const eth = cg.eth_dominance === null ? null : cg.eth_dominance / 100;
+  const parts: [string, number][] = [["BTC", btc]];
+  if (eth !== null) parts.push(["ETH", eth]);
+  parts.push([eth === null ? "Autres (ETH et stablecoins compris)" : "Autres (stablecoins compris)", Math.max(0, 1 - btc - (eth ?? 0))]);
+  return parts.map(([label, share]) => ({ label, share, value: share * cg.total_marketcap_usd }));
 }
 
-/** Taille minimale pour figurer dans un palmarès : les marchés minuscules affichent des extrêmes sans intérêt. */
-export const MIN_SIZE_USD = 1e6;
+// --- Détail par crypto à un moment donné ------------------------------------------------
 
-export interface Extremes {
-  high: AssetMarket[];
-  low: AssetMarket[];
+/** Mesure de /api/global-metrics/by-coin et facteur vers des dollars, ou vers un taux horaire. */
+export const COIN_FIELD = { open_interest: "oi", volume: "vol", funding: "funding" } as const;
+const COIN_UNIT = { open_interest: 1e3, volume: 1e3, funding: 1e-8 };
+
+export interface CoinValue {
+  coin: string;
+  value: number;
 }
 
-export function extremes(assets: AssetMarket[], by: "funding", n = 3): Extremes {
-  const kept = cryptos(assets)
-    .filter((a) => a.open_interest_usd >= MIN_SIZE_USD)
-    .sort((a, b) => b[by] - a[by]);
-  const high = kept.slice(0, n);
-  return { high, low: kept.slice(Math.max(high.length, kept.length - n)).reverse() };
+export function liveValues(assets: AssetMarket[], id: keyof typeof COIN_FIELD): CoinValue[] {
+  const field = { open_interest: "open_interest_usd", volume: "day_ntl_vlm", funding: "funding" } as const;
+  return cryptos(assets).map((a) => ({ coin: a.coin, value: a[field[id]] }));
+}
+
+/** Point le plus proche de `t`, à `tolerance` près. */
+export function nearest(points: HistoryPoint[], t: number, tolerance: number): HistoryPoint | null {
+  let best: HistoryPoint | null = null;
+  for (const p of points) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+  return best && Math.abs(best.t - t) <= tolerance ? best : null;
+}
+
+export function coinValues(h: CoinHistory, t: number, tolerance: number, id: keyof typeof COIN_FIELD): CoinValue[] | null {
+  const at = nearest(h.points.map((p, i) => ({ t: p[0], v: i })), t, tolerance);
+  if (!at) return null;
+  const row = h.points[at.v][1];
+  return h.coins.flatMap((coin, i) => {
+    const v = row[i];
+    return v === null ? [] : [{ coin, value: v * COIN_UNIT[id] }];
+  });
+}
+
+/** Montants triés, avec leur part du total. */
+export function valueShares(values: CoinValue[]): Share[] {
+  const total = values.reduce((s, v) => s + v.value, 0);
+  if (total <= 0) return [];
+  return values
+    .filter((v) => v.value > 0)
+    .sort((a, b) => b.value - a.value)
+    .map((v) => ({ label: v.coin, value: v.value, share: v.value / total }));
+}
+
+/** Les plus extrêmes d'abord, de chaque côté. */
+export function splitFunding(values: CoinValue[]): { longs: CoinValue[]; shorts: CoinValue[] } {
+  const x = [...values].sort((a, b) => b.value - a.value);
+  return { longs: x.filter((v) => v.value > 0), shorts: x.filter((v) => v.value < 0).reverse() };
+}
+
+export function fmtApr(hourly: number): string {
+  const v = hourly * FUNDING_SCALE;
+  return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(Math.abs(v) >= 100 ? 0 : 1)}\u00a0%/an`;
+}
+
+/** Zones d'alternative.me. */
+export function moodLabel(v: number): string {
+  const x = Math.round(v);
+  if (x <= 24) return "Peur extrême (0 à 24)";
+  if (x <= 46) return "Peur (25 à 46)";
+  if (x <= 54) return "Neutre (47 à 54)";
+  if (x <= 75) return "Avidité (55 à 75)";
+  return "Avidité extrême (76 à 100)";
+}
+
+/** Écart entre une valeur passée et la valeur actuelle, dans l'unité de `fmtChange`. */
+export function sinceThen(ind: Indicator, then: number, now: number): number | null {
+  if (ind.change === "points") return now - then;
+  return then !== 0 ? now / then - 1 : null;
 }
 
 // --- Cryptos en hausse et en baisse, à un moment donné ----------------------------------

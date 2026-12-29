@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { breadthSeries, capShares, extremes, extremeStreak, fmtChange, INDICATORS, liveMoves, MIN_SIZE_USD, moment, movesAt, seriesStats, topShares } from "./indicators";
+import {
+  breadthSeries, capShares, coinValues, extremeStreak, fmtApr, fmtChange, INDICATORS, liveMoves, liveValues, moment, moodLabel, movesAt, nearest,
+  seriesStats, sinceThen, splitFunding, valueShares,
+} from "./indicators";
 import type { AssetMarket, BreadthHistory, GlobalMetrics, HistoryPoint } from "./types";
 
 const H = 3600_000;
@@ -49,17 +52,33 @@ describe("décompositions", () => {
   ];
 
   it("parts calculées sur les cryptos seules, comme le total de la barre", () => {
-    const top = topShares(assets, "open_interest_usd", 2);
-    expect(top.map((t) => t.label)).toEqual(["BTC", "ETH"]);
+    const top = valueShares(liveValues(assets, "open_interest"));
+    expect(top.map((t) => t.label)).toEqual(["BTC", "ETH", "SOL", "TINY"]);
     expect(top[0].share).toBeCloseTo(0.6, 5);
-    expect(topShares([], "day_ntl_vlm")).toEqual([]);
+    expect(valueShares([])).toEqual([]);
   });
 
-  it("palmarès sans les marchés minuscules, sans doublon entre les deux listes", () => {
-    const x = extremes(assets, "funding", 2);
-    expect(x.high.map((a) => a.coin)).toEqual(["SOL", "BTC"]);
-    expect(x.low.map((a) => a.coin)).toEqual(["ETH"]);
-    expect(assets.find((a) => a.coin === "TINY")!.open_interest_usd).toBeLessThan(MIN_SIZE_USD);
+  it("funding : chaque côté, le plus extrême d'abord", () => {
+    const x = splitFunding(liveValues(assets, "funding"));
+    expect(x.longs.map((a) => a.coin)).toEqual(["TINY", "SOL", "BTC"]);
+    expect(x.shorts.map((a) => a.coin)).toEqual(["ETH"]);
+    expect(fmtApr(1.25e-5)).toBe("+11.0\u00a0%/an");
+    expect(fmtApr(-2e-4)).toBe("−175\u00a0%/an");
+  });
+
+  it("à une date passée : le relevé le plus proche, dans la bonne unité, ou rien", () => {
+    const h = { coins: ["BTC", "NEUF"], points: [[1000, [5000, null]], [2000, [6000, 10]]] as [number, (number | null)[]][] };
+    expect(coinValues(h, 1300, 500, "open_interest")).toEqual([{ coin: "BTC", value: 5e6 }]);
+    expect(coinValues(h, 1900, 500, "volume")).toHaveLength(2);
+    expect(coinValues(h, 9000, 500, "volume")).toBeNull();
+    expect(coinValues({ coins: [], points: [] }, 0, 1, "volume")).toBeNull();
+    expect(nearest([{ t: 5, v: 1 }], 7, 1)).toBeNull();
+  });
+
+  it("écart depuis le point choisi", () => {
+    expect(sinceThen(INDICATORS.volume, 200, 220)).toBeCloseTo(0.1, 9);
+    expect(sinceThen(INDICATORS.fear_greed, 20, 12)).toBe(-8);
+    expect([12, 25, 50, 60, 80].map((v) => moodLabel(v).split(" (")[0])).toEqual(["Peur extrême", "Peur", "Neutre", "Avidité", "Avidité extrême"]);
   });
 
   it("en ce moment : hausses et baisses des cryptos seules, triées par ampleur", () => {
@@ -72,9 +91,12 @@ describe("décompositions", () => {
   });
 
   it("répartition de la capitalisation : total de 100 %", () => {
-    const s = capShares({ total_marketcap_usd: 2e12, btc_dominance: 55, eth_dominance: 11, total_volume_usd: 0, marketcap_change_24h_pct: 0 });
+    const s = capShares({ total_marketcap_usd: 2e12, btc_dominance: 55, eth_dominance: 11 });
     expect(s.reduce((a, r) => a + r.share, 0)).toBeCloseTo(1, 9);
     expect(s[0].value).toBeCloseTo(1.1e12, 0);
+    const old = capShares({ total_marketcap_usd: 2e12, btc_dominance: 55, eth_dominance: null });
+    expect(old.map((r) => r.label)).toEqual(["BTC", "Autres (ETH et stablecoins compris)"]);
+    expect(old[1].share).toBeCloseTo(0.45, 9);
   });
 
   it("jours de suite en zone extrême", () => {
