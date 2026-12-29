@@ -153,6 +153,13 @@ def init_db() -> None:
             "CREATE TABLE IF NOT EXISTS breadth_history (ts BIGINT PRIMARY KEY, changes JSONB NOT NULL)"
         )
 
+        # Open interest, volume et funding de chaque crypto (cf. by_coin.py).
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS by_coin_history (ts BIGINT PRIMARY KEY, "
+            "oi JSONB NOT NULL DEFAULT '{}'::jsonb, vol JSONB NOT NULL DEFAULT '{}'::jsonb, "
+            "funding JSONB NOT NULL DEFAULT '{}'::jsonb)"
+        )
+
         # Photo quotidienne du haut du leaderboard. Sert à mesurer la
         # persistance des performances (un top trader le reste-t-il ?), ce qui
         # exige un historique qu'aucune API ne fournit : on l'accumule.
@@ -1029,6 +1036,65 @@ def breadth_rows(since_ms: int, step_ms: int) -> list[dict]:
         return conn.execute(
             "SELECT ts, changes FROM breadth_history WHERE ts >= %s AND ts %% %s = 0 ORDER BY ts", (since_ms, step_ms)
         ).fetchall()
+
+
+# Open interest, volume et funding de chaque crypto, date par date (cf. by_coin.py).
+_BY_COIN_MERGE = "ON CONFLICT (ts) DO UPDATE SET " + ", ".join(
+    f"{f} = EXCLUDED.{f} || by_coin_history.{f}" for f in ("oi", "vol", "funding")
+)
+
+
+def by_coin_put(rows: list[tuple[int, dict[str, dict[str, int]]]]) -> None:
+    """Ajoute des relevés ; une valeur déjà enregistrée l'emporte."""
+    if not rows:
+        return
+    with get_conn() as conn:
+        with conn.cursor() as c:
+            c.executemany(
+                f"INSERT INTO by_coin_history (ts, oi, vol, funding) VALUES (%s, %s, %s, %s) {_BY_COIN_MERGE}",
+                [(ts, *(Jsonb(r.get(f, {})) for f in ("oi", "vol", "funding"))) for ts, r in rows],
+            )
+
+
+def by_coin_trim(fine_before_ms: int, before_ms: int) -> int:
+    with get_conn() as conn:
+        return conn.execute(
+            "DELETE FROM by_coin_history WHERE ts < %s OR (ts < %s AND ts %% 3600000 <> 0)", (before_ms, fine_before_ms)
+        ).rowcount
+
+
+def by_coin_rows(field: str, since_ms: int, step_ms: int) -> list[dict]:
+    if field not in ("oi", "vol", "funding"):
+        raise ValueError(field)
+    with get_conn() as conn:
+        return conn.execute(
+            f'SELECT ts, {field} AS "values" FROM by_coin_history WHERE ts >= %s AND ts %% %s = 0 ORDER BY ts',
+            (since_ms, step_ms),
+        ).fetchall()
+
+
+def by_coin_from_snapshots(fine_since_ms: int) -> int:
+    """Reprend les clichés des cryptos : un par heure, un par 10 min depuis
+    `fine_since_ms`. Tout se calcule côté serveur."""
+    with get_conn() as conn:
+        return conn.execute(
+            f"""
+            INSERT INTO by_coin_history (ts, oi, vol, funding)
+            SELECT slot, jsonb_object_agg(coin, round((open_interest * mark_px / 1e3)::numeric)),
+                   jsonb_object_agg(coin, round((day_ntl_vlm / 1e3)::numeric)),
+                   jsonb_object_agg(coin, round((funding * 1e8)::numeric))
+            FROM (
+                SELECT DISTINCT ON (coin, ts / 600000) coin, ts / 600000 * 600000 AS slot,
+                       open_interest, mark_px, day_ntl_vlm, funding
+                FROM snapshots
+                WHERE position(':' in coin) = 0 AND ts %% 600000 < 300000
+                  AND (ts %% 3600000 < 300000 OR ts >= %s)
+                ORDER BY coin, ts / 600000, ts
+            ) s GROUP BY slot
+            {_BY_COIN_MERGE}
+            """,
+            (fine_since_ms,),
+        ).rowcount
 
 
 def downsample_global_metrics() -> int:

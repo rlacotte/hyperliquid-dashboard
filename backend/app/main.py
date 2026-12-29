@@ -98,7 +98,7 @@ _CACHE_RULES: tuple[tuple[re.Pattern, int], ...] = (
     (re.compile(r"^/api/global-metrics$"), 30),
     (re.compile(r"^/api/global-metrics/history$"), 60),
     # Un relevé toutes les 10 min.
-    (re.compile(r"^/api/global-metrics/breadth$"), 120),
+    (re.compile(r"^/api/global-metrics/(breadth|by-coin)$"), 120),
     # Rafraîchi au plus toutes les 2 h côté serveur.
     (re.compile(r"^/api/leaderboard$"), 300),
     (re.compile(r"^/api/track-record$"), 300),

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
 
-from .. import breadth, cache, db, move_risk
+from .. import breadth, by_coin, cache, db, move_risk
 from ..hyperliquid_client import fresh_client, get_client
 from .cron import _authorized
 
@@ -105,3 +106,29 @@ async def backfill_breadth(
     async with fresh_client() as client:
         done = await breadth.backfill(client, coins[offset : offset + batch], int(time.time() * 1000))
     return {**done, "next": offset + batch if offset + batch < len(coins) else None}
+
+
+@router.get("/global-metrics/by-coin")
+async def get_by_coin(field: Literal["oi", "vol", "funding"], hours: int = Query(24, ge=1, le=720)):
+    """Open interest ou volume (milliers de dollars), ou funding horaire (× 1e8),
+    de chaque crypto à chaque point du graphique."""
+    return by_coin.history(field, hours, int(time.time() * 1000))
+
+
+@router.post("/global-metrics/by-coin/backfill")
+async def backfill_by_coin(
+    offset: int = Query(0, ge=0),
+    batch: int = Query(8, ge=1, le=10),
+    authorization: str | None = Header(default=None),
+):
+    """Reconstitue l'historique (CRON_SECRET) : les clichés au premier lot, puis
+    volume et funding plus anciens de `batch` cryptos. `next` : null à la fin."""
+    if not _authorized(authorization):
+        raise HTTPException(status_code=401, detail="Non autorisé")
+    now_ms = int(time.time() * 1000)
+    _, assets = cache.get_latest_market_snapshot()
+    coins = sorted(a.coin for a in assets or [] if ":" not in a.coin)
+    copied = db.by_coin_from_snapshots(now_ms - breadth.FINE_KEEP_MS) if offset == 0 else 0
+    async with fresh_client() as client:
+        done = await by_coin.backfill(client, coins[offset : offset + batch], now_ms)
+    return {**done, "copied": copied, "next": offset + batch if offset + batch < len(coins) else None}

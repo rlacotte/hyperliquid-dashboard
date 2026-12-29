@@ -179,6 +179,8 @@ def persist_history(metrics: dict) -> None:
         cg = metrics["coingecko"]
         rows.append((ts, "total_marketcap_usd", cg["total_marketcap_usd"]))
         rows.append((ts, "btc_dominance", cg["btc_dominance"]))
+        if cg.get("eth_dominance"):
+            rows.append((ts, "eth_dominance", cg["eth_dominance"]))
     # Agrégats HL
     rows.append((ts, "hl_open_interest_usd", metrics["hl_open_interest_usd"]))
     rows.append((ts, "hl_volume_24h_usd", metrics["hl_volume_24h_usd"]))
