@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { breadth, capShares, extremes, extremeStreak, fmtChange, INDICATORS, MIN_SIZE_USD, seriesStats, topShares } from "./indicators";
-import type { AssetMarket, GlobalMetrics, HistoryPoint } from "./types";
+import { breadthSeries, capShares, extremes, extremeStreak, fmtChange, INDICATORS, liveMoves, MIN_SIZE_USD, moment, movesAt, seriesStats, topShares } from "./indicators";
+import type { AssetMarket, BreadthHistory, GlobalMetrics, HistoryPoint } from "./types";
 
 const H = 3600_000;
 const NOW = 1_000 * 24 * H;
@@ -62,10 +62,13 @@ describe("décompositions", () => {
     expect(assets.find((a) => a.coin === "TINY")!.open_interest_usd).toBeLessThan(MIN_SIZE_USD);
   });
 
-  it("largeur du marché : médiane et mouvements de plus de 5 %", () => {
-    expect(breadth(assets)).toMatchObject({ up5: 2, down5: 1, n: 4 });
-    expect(breadth(assets)!.median).toBeCloseTo(0.045, 9);
-    expect(breadth([])).toBeNull();
+  it("en ce moment : hausses et baisses des cryptos seules, triées par ampleur", () => {
+    const m = moment(liveMoves(assets))!;
+    expect(m.up.map((x) => x.coin)).toEqual(["TINY", "SOL", "BTC"]);
+    expect(m.down.map((x) => x.coin)).toEqual(["ETH"]);
+    expect(m).toMatchObject({ up5: 2, down5: 1, share: 75 });
+    expect(m.median).toBeCloseTo(0.045, 9);
+    expect(moment([])).toBeNull();
   });
 
   it("répartition de la capitalisation : total de 100 %", () => {
@@ -93,5 +96,32 @@ describe("définitions", () => {
     expect(INDICATORS.marketcap.change24h!(d)).toBeNull();
     const cg = { coingecko: { marketcap_change_24h_pct: 1.77 } } as unknown as GlobalMetrics;
     expect(fmtChange(INDICATORS.marketcap, INDICATORS.marketcap.change24h!(cg))).toBe("+1.8\u00a0%");
+  });
+});
+
+describe("cryptos en hausse et en baisse au fil du graphique", () => {
+  const h: BreadthHistory = {
+    coins: ["BTC", "ETH", "NEUF", "PLAT"],
+    points: [
+      [1000, [150, -20, null, 0]],
+      [2000, [-10, -600, 1200, 0]],
+      [3000, [null, null, null, 0]],
+    ],
+  };
+
+  it("chaque point retrouve ses propres cryptos, sans celles qui n'étaient pas cotées", () => {
+    const first = moment(movesAt(h, 1000)!)!;
+    expect(first.up).toEqual([{ coin: "BTC", change: 0.015 }]);
+    expect(first.down).toEqual([{ coin: "ETH", change: -0.002 }]);
+    const second = moment(movesAt(h, 2000)!)!;
+    expect(second.up.map((x) => x.coin)).toEqual(["NEUF"]);
+    expect(second.down.map((x) => x.coin)).toEqual(["ETH", "BTC"]); // la plus forte baisse d'abord
+    expect(movesAt(h, 1500)).toBeNull();
+  });
+
+  it("la courbe dit exactement la même chose que les listes", () => {
+    const s = breadthSeries(h);
+    expect(s.map((p) => p.t)).toEqual([1000, 2000]); // rien n'a bougé au troisième : pas de part
+    s.forEach((p) => expect(p.v * INDICATORS.breadth.scale).toBeCloseTo(moment(movesAt(h, p.t)!)!.share!, 9));
   });
 });

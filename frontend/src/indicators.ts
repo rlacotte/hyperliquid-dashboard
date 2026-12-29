@@ -6,7 +6,7 @@
  * ici comme prévision (contrairement au risque de mouvement, cf. moveRisk.ts).
  */
 import { fmtUsdLarge } from "./format";
-import type { AssetMarket, GlobalMetrics, HistoryPoint } from "./types";
+import type { AssetMarket, BreadthHistory, GlobalMetrics, HistoryPoint } from "./types";
 
 export type IndicatorKey = "fear_greed" | "marketcap" | "dominance" | "open_interest" | "volume" | "funding" | "breadth";
 
@@ -17,6 +17,8 @@ export interface Indicator {
   /** Facteur entre la valeur stockée et la valeur affichée. */
   scale: number;
   format: (v: number) => string;
+  /** Échelle fixe du graphique, à l'échelle d'affichage. */
+  range?: { min: number; max: number };
   /** Variation relative (montants) ou en points (parts, scores, taux). */
   change: "relative" | "points";
   /** Valeur actuelle, déjà à l'échelle d'affichage. */
@@ -108,9 +110,11 @@ export const INDICATORS: Record<IndicatorKey, Indicator> = {
   },
   breadth: {
     title: "Part des cryptos en hausse",
+    // Le graphique vient de `breadthSeries` ; cette série moyennée n'est plus affichée.
     metric: "hl_advance_ratio",
     scale: 100,
     format: (v) => `${v.toFixed(0)}\u00a0%`,
+    range: { min: 0, max: 100 },
     change: "points",
     current: (d) => {
       const n = d.hl_advance_count + d.hl_decline_count;
@@ -208,27 +212,79 @@ export interface Extremes {
   low: AssetMarket[];
 }
 
-export function extremes(assets: AssetMarket[], by: "funding" | "change_24h_pct", n = 3): Extremes {
-  const size = by === "funding" ? "open_interest_usd" : "day_ntl_vlm";
+export function extremes(assets: AssetMarket[], by: "funding", n = 3): Extremes {
   const kept = cryptos(assets)
-    .filter((a) => a[size] >= MIN_SIZE_USD)
+    .filter((a) => a.open_interest_usd >= MIN_SIZE_USD)
     .sort((a, b) => b[by] - a[by]);
   const high = kept.slice(0, n);
   return { high, low: kept.slice(Math.max(high.length, kept.length - n)).reverse() };
 }
 
-export function breadth(assets: AssetMarket[]): { median: number; up5: number; down5: number; n: number } | null {
-  const x = cryptos(assets)
-    .map((a) => a.change_24h_pct)
-    .sort((a, b) => a - b);
-  if (x.length === 0) return null;
+// --- Cryptos en hausse et en baisse, à un moment donné ----------------------------------
+
+export interface Move {
+  coin: string;
+  /** Variation sur 24 h, en fraction. */
+  change: number;
+}
+
+export interface Moment {
+  /** De la plus forte hausse à la plus faible, et de la plus forte baisse à la plus faible. */
+  up: Move[];
+  down: Move[];
+  /** Part en hausse, en %, comme la tuile : les cryptos inchangées ne comptent pas. */
+  share: number | null;
+  median: number;
+  up5: number;
+  down5: number;
+}
+
+export const liveMoves = (assets: AssetMarket[]): Move[] => cryptos(assets).map((a) => ({ coin: a.coin, change: a.change_24h_pct }));
+
+/** Variations au point `t` (ms) ; null si le graphique n'a pas ce point. */
+export function movesAt(h: BreadthHistory, t: number): Move[] | null {
+  const point = h.points.find((p) => p[0] === t);
+  if (!point) return null;
+  return h.coins.flatMap((coin, i) => {
+    const bp = point[1][i];
+    return bp === null ? [] : [{ coin, change: bp / 1e4 }];
+  });
+}
+
+export function moment(moves: Move[]): Moment | null {
+  if (moves.length === 0) return null;
+  const x = [...moves].sort((a, b) => b.change - a.change);
+  const up = x.filter((m) => m.change > 0);
+  const down = x.filter((m) => m.change < 0).reverse();
   const mid = Math.floor(x.length / 2);
   return {
-    median: x.length % 2 ? x[mid] : (x[mid - 1] + x[mid]) / 2,
-    up5: x.filter((v) => v >= 0.05).length,
-    down5: x.filter((v) => v <= -0.05).length,
-    n: x.length,
+    up,
+    down,
+    share: up.length + down.length > 0 ? (up.length / (up.length + down.length)) * 100 : null,
+    median: x.length % 2 ? x[mid].change : (x[mid - 1].change + x[mid].change) / 2,
+    up5: up.filter((m) => m.change >= 0.05).length,
+    down5: down.filter((m) => m.change <= -0.05).length,
   };
+}
+
+/** La courbe, tirée des mêmes relevés que les listes : l'historique ordinaire est
+ *  moyenné par tranche et contredirait ce que l'on lit sous le curseur. */
+export function breadthSeries(h: BreadthHistory): HistoryPoint[] {
+  return h.points.flatMap(([t, changes]) => {
+    let up = 0;
+    let down = 0;
+    for (const c of changes) {
+      if (c !== null && c > 0) up++;
+      else if (c !== null && c < 0) down++;
+    }
+    return up + down > 0 ? [{ t, v: up / (up + down) }] : [];
+  });
+}
+
+export function fmtMoment(t: number): string {
+  const d = new Date(t);
+  const day = d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+  return `${day} à ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 /** Jours consécutifs, jusqu'à aujourd'hui, passés dans la zone actuelle (peur ou avidité extrême). */

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { colorPct, fmtAgo, fmtPct, fmtUsdLarge, fundingApr } from "../format";
+import { colorPct, fmtAgo, fmtUsdLarge, fundingApr } from "../format";
 import { usePolling } from "../hooks/usePolling";
 import {
-  breadth, capShares, extremes, extremeStreak, fmtChange, INDICATORS, MIN_SIZE_USD, seriesStats, topShares,
+  breadthSeries, capShares, extremes, extremeStreak, fmtChange, INDICATORS, MIN_SIZE_USD, seriesStats, topShares,
   type IndicatorKey, type Share,
 } from "../indicators";
-import type { AssetMarket, GlobalMetrics, HistoryPoint } from "../types";
+import type { AssetMarket, BreadthHistory, GlobalMetrics, HistoryPoint } from "../types";
 import { AreaChart } from "./AreaChart";
+import { BreadthMoment } from "./BreadthMoment";
 import { Fact } from "./Detail";
 import { DetailsPanel } from "./DetailsPanel";
 
@@ -29,18 +30,27 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
   const [hours, setHours] = useState(DEFAULT);
   const [series, setSeries] = useState<Series>({});
   const [failed, setFailed] = useState(false);
+  // Part des cryptos en hausse : relevés par crypto, et date choisie sur le graphique.
+  const [moments, setMoments] = useState<Record<number, BreadthHistory>>({});
+  const [picked, setPicked] = useState<number | null>(null);
+  const byCoin = id === "breadth";
 
   // La série de 30 jours sert aussi aux repères (étendue, rang, variations).
   useEffect(() => {
     let alive = true;
     [LONGEST, hours].forEach((h, i, all) => {
       if (series[h] || all.indexOf(h) !== i) return;
-      api
-        .history(ind.metric, h)
-        .then((r) => {
+      const load = byCoin
+        ? api.breadth(h).then((b) => {
+            if (alive) setMoments((m) => ({ ...m, [h]: b }));
+            return breadthSeries(b);
+          })
+        : api.history(ind.metric, h).then((r) => r.points);
+      load
+        .then((points) => {
           if (!alive) return;
           setFailed(false);
-          setSeries((s) => ({ ...s, [h]: r.points.map((p) => ({ t: p.t, v: p.v * ind.scale })) }));
+          setSeries((s) => ({ ...s, [h]: points.map((p) => ({ t: p.t, v: p.v * ind.scale })) }));
         })
         .catch(() => alive && setFailed(true));
     });
@@ -82,7 +92,10 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
               <button
                 key={p.hours}
                 type="button"
-                onClick={() => setHours(p.hours)}
+                onClick={() => {
+                  setHours(p.hours);
+                  setPicked(null);
+                }}
                 aria-pressed={hours === p.hours}
                 className={`rounded px-2 py-0.5 text-[11px] ${hours === p.hours ? "bg-blue-600 text-white" : "text-gray-400 hover:bg-bg-hover"}`}
               >
@@ -91,11 +104,16 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
             ))}
           </div>
           {points ? (
-            <AreaChart points={points} height={170} format={ind.format} />
+            <AreaChart points={points} height={170} format={ind.format} range={ind.range} onPick={byCoin ? setPicked : undefined} picked={picked} />
           ) : (
             <div className="flex h-[170px] items-center justify-center text-gray-500">{failed ? "Historique indisponible pour l'instant." : "Chargement…"}</div>
           )}
         </div>
+        {byCoin && (
+          <div className="min-w-0 md:order-last md:col-span-2">
+            <BreadthMoment history={moments[hours]} picked={picked} onReset={() => setPicked(null)} />
+          </div>
+        )}
         <div className="min-w-0 space-y-3">
           {stats && (
             <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
@@ -119,6 +137,7 @@ export function IndicatorDetails({ id, data, onClose }: { id: IndicatorKey; data
 }
 
 function Breakdown({ id, data }: { id: IndicatorKey; data: GlobalMetrics }) {
+  if (id === "breadth") return null; // les listes sous le graphique
   if (id === "fear_greed") return <Streak history={data.fear_greed?.history ?? []} />;
   if (id === "marketcap" || id === "dominance") {
     if (!data.coingecko) return null;
@@ -143,7 +162,7 @@ function Streak({ history }: { history: number[] }) {
   );
 }
 
-function MarketBreakdown({ id, data }: { id: "open_interest" | "volume" | "funding" | "breadth"; data: GlobalMetrics }) {
+function MarketBreakdown({ id, data }: { id: "open_interest" | "volume" | "funding"; data: GlobalMetrics }) {
   const markets = usePolling(() => api.markets(), 60_000);
   const assets = markets.data?.assets;
   if (!assets) return <p className="text-gray-500">{markets.error ? "Détail par crypto indisponible." : "Chargement du détail…"}</p>;
@@ -157,35 +176,12 @@ function MarketBreakdown({ id, data }: { id: "open_interest" | "volume" | "fundi
       </>
     );
   }
-  if (id === "funding") {
-    const x = extremes(assets, "funding");
-    const apr = (a: AssetMarket) => {
-      const v = fundingApr(a.funding) * 100;
-      return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(Math.abs(v) >= 100 ? 0 : 1)}\u00a0%/an`;
-    };
-    return <Pairs left="Les plus élevés" right="Les plus bas" x={x} show={apr} tone={(a) => colorPct(a.funding)} by="d'open interest" />;
-  }
-  const b = breadth(assets);
-  return (
-    <>
-      {b && (
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-          <Fact label="Variation médiane">{fmtPct(b.median)}</Fact>
-          <Fact label="Cryptos suivies">{b.n}</Fact>
-          <Fact label="Au-dessus de +5 %">{b.up5}</Fact>
-          <Fact label="En dessous de −5 %">{b.down5}</Fact>
-        </div>
-      )}
-      <Pairs
-        left="Plus fortes hausses"
-        right="Plus fortes baisses"
-        x={extremes(assets, "change_24h_pct")}
-        show={(a) => fmtPct(a.change_24h_pct)}
-        tone={(a) => colorPct(a.change_24h_pct)}
-        by="de volume"
-      />
-    </>
-  );
+  const x = extremes(assets, "funding");
+  const apr = (a: AssetMarket) => {
+    const v = fundingApr(a.funding) * 100;
+    return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(Math.abs(v) >= 100 ? 0 : 1)}\u00a0%/an`;
+  };
+  return <Pairs left="Les plus élevés" right="Les plus bas" x={x} show={apr} tone={(a) => colorPct(a.funding)} by="d'open interest" />;
 }
 
 function Shares({ title, rows }: { title: string; rows: Share[] }) {
