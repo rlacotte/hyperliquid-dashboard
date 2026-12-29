@@ -6,8 +6,8 @@ import time
 
 from fastapi import APIRouter, Header, HTTPException, Query
 
-from .. import cache, db, move_risk
-from ..hyperliquid_client import get_client
+from .. import breadth, cache, db, move_risk
+from ..hyperliquid_client import fresh_client, get_client
 from .cron import _authorized
 
 logger = logging.getLogger(__name__)
@@ -81,3 +81,27 @@ async def get_history(
     span_ms = hours * 3600 * 1000
     rows = db.get_global_metrics_history(metric, int(time.time() * 1000) - span_ms, max(60_000, span_ms // HISTORY_POINTS))
     return {"metric": metric, "points": [{"t": r["ts"], "v": r["value"]} for r in rows]}
+
+
+@router.get("/global-metrics/breadth")
+async def get_breadth(hours: int = Query(24, ge=1, le=720)):
+    """Variation sur 24 h de chaque crypto à chaque point du graphique, en
+    centièmes de pour cent."""
+    return breadth.history(hours, int(time.time() * 1000))
+
+
+@router.post("/global-metrics/breadth/backfill")
+async def backfill_breadth(
+    offset: int = Query(0, ge=0),
+    batch: int = Query(10, ge=1, le=15),
+    authorization: str | None = Header(default=None),
+):
+    """Reconstitue l'historique de `batch` cryptos à partir de `offset`
+    (CRON_SECRET). `next` : décalage du lot suivant, null à la fin."""
+    if not _authorized(authorization):
+        raise HTTPException(status_code=401, detail="Non autorisé")
+    _, assets = cache.get_latest_market_snapshot()
+    coins = sorted(a.coin for a in assets or [] if ":" not in a.coin)
+    async with fresh_client() as client:
+        done = await breadth.backfill(client, coins[offset : offset + batch], int(time.time() * 1000))
+    return {**done, "next": offset + batch if offset + batch < len(coins) else None}

@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 
-from . import alert_engine, cache, config, db, funding_arb, notifier, trade_costs
+from . import alert_engine, breadth, cache, config, db, funding_arb, notifier, trade_costs
 from .hyperliquid_client import HyperliquidClient, fresh_client
 from .models import AssetMarket
 
@@ -228,6 +228,12 @@ async def _poll_with(client: HyperliquidClient) -> dict:
         global_metrics.persist_history(gm)
     except Exception:
         logger.exception("Erreur collecte métriques globales")
+
+    # Cryptos en hausse et en baisse à chaque instant du graphique : toutes les 10 min.
+    try:
+        breadth.sample(crypto, now_ms)
+    except Exception:
+        logger.exception("Erreur relevé des variations")
 
     # Coût habituel d'un trade sur chaque marché (frais, glissement) : toutes les 30 min.
     try:

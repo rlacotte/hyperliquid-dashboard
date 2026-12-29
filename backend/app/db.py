@@ -147,6 +147,12 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_gmh_metric_ts ON global_metrics_history(metric, ts)"
         )
 
+        # Variation sur 24 h de chaque crypto (cf. breadth.py) : une ligne par
+        # date, {crypto: centièmes de pour cent}.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS breadth_history (ts BIGINT PRIMARY KEY, changes JSONB NOT NULL)"
+        )
+
         # Photo quotidienne du haut du leaderboard. Sert à mesurer la
         # persistance des performances (un top trader le reste-t-il ?), ce qui
         # exige un historique qu'aucune API ne fournit : on l'accumule.
@@ -993,6 +999,36 @@ def get_global_metric_at(metric: str, ts_ms: int, tolerance_ms: int) -> float | 
             (metric, ts_ms - tolerance_ms, ts_ms + tolerance_ms, ts_ms),
         ).fetchone()
     return r["value"] if r else None
+
+
+# Variation sur 24 h de chaque crypto, date par date (cf. breadth.py).
+def breadth_put(rows: list[tuple[int, dict[str, int]]]) -> None:
+    """Ajoute des relevés. Une valeur déjà enregistrée l'emporte : un relevé en
+    direct est plus exact qu'une reconstitution."""
+    if not rows:
+        return
+    with get_conn() as conn:
+        with conn.cursor() as c:
+            c.executemany(
+                "INSERT INTO breadth_history (ts, changes) VALUES (%s, %s) "
+                "ON CONFLICT (ts) DO UPDATE SET changes = EXCLUDED.changes || breadth_history.changes",
+                [(ts, Jsonb(changes)) for ts, changes in rows],
+            )
+
+
+def breadth_trim(fine_before_ms: int, before_ms: int) -> int:
+    """Ne garde qu'un relevé par heure avant `fine_before_ms`, rien avant `before_ms`."""
+    with get_conn() as conn:
+        return conn.execute(
+            "DELETE FROM breadth_history WHERE ts < %s OR (ts < %s AND ts %% 3600000 <> 0)", (before_ms, fine_before_ms)
+        ).rowcount
+
+
+def breadth_rows(since_ms: int, step_ms: int) -> list[dict]:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT ts, changes FROM breadth_history WHERE ts >= %s AND ts %% %s = 0 ORDER BY ts", (since_ms, step_ms)
+        ).fetchall()
 
 
 def downsample_global_metrics() -> int:
